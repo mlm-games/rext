@@ -265,6 +265,104 @@ impl TermGrid {
         }
     }
 
+    /// Insert n blank lines at the cursor row, pushing content down.
+    /// Operates on the visible window (alt screen or viewport tail).
+    pub fn insert_lines(&mut self, n: usize) {
+        let n = n.max(1);
+        let (r, _) = self.cursor;
+        let blank = || vec![TermCell::default(); self.cols];
+        if let Some(alt) = &mut self.alt {
+            let r = r.min(alt.len().saturating_sub(1));
+            for _ in 0..n {
+                if alt.len() >= self.rows {
+                    alt.pop();
+                }
+                alt.insert(r, blank());
+            }
+        } else {
+            let start = self.lines.len().saturating_sub(self.rows);
+            let r = start + r.min(self.rows.saturating_sub(1));
+            let before = self.lines.len();
+            for _ in 0..n {
+                self.lines.insert(r.min(self.lines.len()), blank());
+                while self.lines.len() > self.scrollback + self.rows {
+                    self.lines.pop_front();
+                }
+            }
+            // Lines pushed past the viewport bottom are lost (xterm IL):
+            // drain the overflow so the visible tail stays stable.
+            let grown = self.lines.len().saturating_sub(before);
+            if grown > 0 {
+                let cut = (start + self.rows).min(self.lines.len());
+                let cut_end = (cut + grown).min(self.lines.len());
+                self.lines.drain(cut..cut_end);
+            }
+        }
+    }
+
+    /// Delete n lines at the cursor row, pulling content up.
+    pub fn delete_lines(&mut self, n: usize) {
+        let n = n.max(1);
+        let (r, _) = self.cursor;
+        let blank = || vec![TermCell::default(); self.cols];
+        if let Some(alt) = &mut self.alt {
+            let r = r.min(alt.len().saturating_sub(1));
+            for _ in 0..n {
+                if r < alt.len() {
+                    alt.remove(r);
+                }
+            }
+            while alt.len() < self.rows {
+                alt.push(blank());
+            }
+        } else {
+            let start = self.lines.len().saturating_sub(self.rows);
+            let r = start + r.min(self.rows.saturating_sub(1));
+            for _ in 0..n {
+                if r < self.lines.len() {
+                    self.lines.remove(r);
+                }
+            }
+            // Refill the viewport bottom with blanks (xterm DL), keeping
+            // total length stable so the visible tail doesn't shift.
+            for _ in 0..n {
+                let at = (start + self.rows).min(self.lines.len() + 1);
+                if at <= self.lines.len() {
+                    self.lines.insert(at.min(self.lines.len()), blank());
+                } else {
+                    self.lines.push_back(blank());
+                }
+            }
+        }
+    }
+
+    /// Delete n chars at the cursor, shifting the rest of the line left.
+    pub fn delete_chars(&mut self, n: usize) {
+        let n = n.max(1);
+        let (r, c) = self.cursor;
+        let row = self.row_mut(r);
+        let len = row.len();
+        let c = c.min(len);
+        let end = (c + n).min(len);
+        row.drain(c..end);
+        while row.len() < len {
+            row.push(TermCell::default());
+        }
+    }
+
+    /// Erase n chars at the cursor (blank, no shift).
+    pub fn erase_chars(&mut self, n: usize) {
+        let n = n.max(1);
+        let (r, c) = self.cursor;
+        let row = self.row_mut(r);
+        let len = row.len();
+        let start = c.min(len);
+        let end = (start + n).min(len);
+        for cell in row[start..end].iter_mut() {
+            *cell = TermCell::default();
+        }
+    }
+
     pub fn move_to(&mut self, row: usize, col: usize) {
         self.cursor.0 = row.min(self.rows.saturating_sub(1));
         self.cursor.1 = col.min(self.cols.saturating_sub(1));

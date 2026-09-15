@@ -155,31 +155,16 @@ impl vte::Perform for GridPerform {
             },
             'K' => g.clear_line(get(0, 0) as u8),
             'L' => {
-                // insert lines: push blank rows at cursor within region
-                let n = get(0, 1) as usize;
-                let (r, c) = g.cursor;
-                for _ in 0..n {
-                    // simple: clear current line and shift down via newlines
-                    g.move_to(r, 0);
-                    g.clear_line(2);
-                }
-                g.move_to(r, c);
+                g.insert_lines(get(0, 1) as usize);
             }
             'M' => {
-                // delete lines
-                let (r, c) = g.cursor;
-                for _ in 0..get(0, 1) {
-                    g.move_to(r, 0);
-                    g.clear_line(2);
-                }
-                g.move_to(r, c);
+                g.delete_lines(get(0, 1) as usize);
             }
             'P' => {
-                // delete chars
-                let (r, c) = g.cursor;
-                g.move_to(r, c);
-                g.clear_line(0);
-                g.move_to(r, c);
+                g.delete_chars(get(0, 1) as usize);
+            }
+            'X' => {
+                g.erase_chars(get(0, 1) as usize);
             }
             'S' => {
                 for _ in 0..get(0, 1) {
@@ -319,7 +304,11 @@ impl vte::Perform for GridPerform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::term_grid::new_shared_grid;
+    use crate::term_grid::{TermCell, new_shared_grid};
+
+    fn row_text(row: &[TermCell]) -> String {
+        row.iter().map(|c| c.ch).collect()
+    }
 
     fn perform_with(bytes: &[u8]) -> SharedGrid {
         let grid = new_shared_grid(40, 10);
@@ -381,5 +370,49 @@ mod tests {
         assert_eq!(v[0][0].attr.fg_kind, 2);
         assert_eq!(v[0][0].attr.fg, 0xFF0000);
         assert!(!v[0][0].attr.underline);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use crate::term_grid::{TermCell, new_shared_grid};
+
+    fn row_text(row: &[TermCell]) -> String {
+        row.iter().map(|c| c.ch).collect()
+    }
+
+    #[test]
+    fn il_dl_roundtrip() {
+        let grid = new_shared_grid(10, 5);
+        let mut p = GridPerform::new(grid.clone());
+        p.feed(b"aaaaa\nbbbbb\nccccc");
+        p.feed(b"\x1b[1;1H\x1b[2L");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert_eq!(row_text(&v[0]), "          ");
+        assert_eq!(row_text(&v[1]), "          ");
+        assert_eq!(row_text(&v[2]), "aaaaa     ");
+        drop(g);
+        let mut p2 = GridPerform::new(grid.clone());
+        p2.feed(b"\x1b[1;1H\x1b[2M");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert_eq!(row_text(&v[0]), "aaaaa     ");
+    }
+
+    #[test]
+    fn dch_ech() {
+        let grid = new_shared_grid(10, 3);
+        let mut p = GridPerform::new(grid.clone());
+        p.feed(b"abcdef");
+        p.feed(b"\x1b[1;3H\x1b[2P");
+        let g = grid.lock().unwrap();
+        assert_eq!(row_text(&g.visible()[0]), "abef      ");
+        drop(g);
+        let mut p2 = GridPerform::new(grid.clone());
+        p2.feed(b"\x1b[1;1H\x1b[2X");
+        let g = grid.lock().unwrap();
+        assert_eq!(row_text(&g.visible()[0]), "  ef      ");
     }
 }
