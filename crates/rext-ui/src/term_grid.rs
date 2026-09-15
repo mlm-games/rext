@@ -280,8 +280,9 @@ impl TermGrid {
 
     /// Insert n blank lines at the cursor row, pushing content down.
     /// Operates on the visible window (alt screen or viewport tail).
+    /// Content shifts: any selection is dropped.
     pub fn insert_lines(&mut self, n: usize) {
-        let n = n.max(1);
+        self.selection = None;        let n = n.max(1);
         let (r, _) = self.cursor;
         let blank = || vec![TermCell::default(); self.cols];
         if let Some(alt) = &mut self.alt {
@@ -314,8 +315,9 @@ impl TermGrid {
     }
 
     /// Delete n lines at the cursor row, pulling content up.
+    /// Content shifts: any selection is dropped.
     pub fn delete_lines(&mut self, n: usize) {
-        let n = n.max(1);
+        self.selection = None;        let n = n.max(1);
         let (r, _) = self.cursor;
         let blank = || vec![TermCell::default(); self.cols];
         if let Some(alt) = &mut self.alt {
@@ -350,8 +352,9 @@ impl TermGrid {
     }
 
     /// Delete n chars at the cursor, shifting the rest of the line left.
+    /// Line content shifts: any selection is dropped.
     pub fn delete_chars(&mut self, n: usize) {
-        let n = n.max(1);
+        self.selection = None;        let n = n.max(1);
         let (r, c) = self.cursor;
         let row = self.row_mut(r);
         let len = row.len();
@@ -380,6 +383,17 @@ impl TermGrid {
     /// or scroll clears it; resize clears it too.
     pub fn select_to(&mut self, row: usize, col: usize) {
         let max_row = self.visible().len().saturating_sub(1);
+        if std::env::var("REXT_PTR_LOG").is_ok() {
+            eprintln!(
+                "select_to in=({},{}) grid_rows={} vislen={} cursor={:?} sel={:?}",
+                row,
+                col,
+                self.rows,
+                self.visible().len(),
+                self.cursor,
+                self.selection
+            );
+        }
         let row = row.min(max_row);
         let col = col.min(self.cols.saturating_sub(1));
         match self.selection {
@@ -519,6 +533,7 @@ impl TermGrid {
     }
 
     pub fn enter_alt(&mut self) {
+        self.selection = None;
         if self.alt.is_none() {
             let mut alt = Vec::with_capacity(self.rows);
             for _ in 0..self.rows {
@@ -531,6 +546,7 @@ impl TermGrid {
     }
 
     pub fn exit_alt(&mut self) {
+        self.selection = None;
         if self.alt.take().is_some() {
             self.cursor = self.saved_cursor;
         }
