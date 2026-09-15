@@ -381,6 +381,24 @@ mod tests {
     }
 
     #[test]
+    fn replacement_literal_and_captures() {
+        let q = SearchQuery::text("needle", SearchOptions::default()).unwrap();
+        assert_eq!(
+            q.replacement_for("a needle here", 2..8, "THREAD").as_deref(),
+            Some("THREAD")
+        );
+        let q = SearchQuery::regex(r"fn\s+(\w+)", SearchOptions::default()).unwrap();
+        assert_eq!(
+            q.replacement_for("fn main() {", 0..7, "fn ${1}_x").as_deref(),
+            Some("fn main_x")
+        );
+        assert_eq!(
+            q.replacement_for("fn main() {", 0..7, "gone").as_deref(),
+            Some("gone")
+        );
+    }
+
+    #[test]
     fn regex_invalid() {
         assert!(SearchQuery::regex("(", SearchOptions::default()).is_err());
     }
