@@ -335,18 +335,8 @@ impl TermGrid {
     pub fn resize(&mut self, cols: usize, rows: usize) {
         self.cols = cols.max(1);
         self.rows = rows.max(1);
-        // Preserve content across resizes (xterm behavior): adjust row
-        // widths in place, grow/shrink the viewport, never wipe. The child
-        // gets SIGWINCH from the pty master resize and redraws; wiping
-        // here tore the redraw mid-stream (first-frame corruption that a
-        // manual resize later repaired).
         if let Some(alt) = &mut self.alt {
-            for line in alt.iter_mut() {
-                line.resize(self.cols, TermCell::default());
-            }
-            if alt.len() > self.rows {
-                alt.drain(..alt.len() - self.rows);
-            }
+            alt.clear();
         } else {
             for line in self.lines.iter_mut() {
                 line.resize(self.cols, TermCell::default());
