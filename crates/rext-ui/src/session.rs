@@ -32,6 +32,7 @@ pub struct Session {
     watcher: RefCell<Option<WorktreeWatcher>>,
     ignore: RefCell<IgnoreStack>,
     syntax_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, rext_core::Scope)>)>>,
+    bracket_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, std::ops::Range<usize>, usize)>)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -560,6 +561,7 @@ pub fn use_session() -> SessionRef {
             watcher: RefCell::new(watcher),
             ignore: RefCell::new(ignore),
             syntax_cache: RefCell::new(HashMap::new()),
+            bracket_cache: RefCell::new(HashMap::new()),
             ws: RefCell::new(Workspace::new(root, initial)),
         }
     })
@@ -585,6 +587,27 @@ impl Session {
             .borrow_mut()
             .insert(id, (version, spans.clone()));
         spans
+    }
+
+    pub fn bracket_pairs(
+        &self,
+        id: BufferId,
+        version: u64,
+        lang: Option<&str>,
+        text: &str,
+    ) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>, usize)> {
+        if let Some((v, pairs)) = self.bracket_cache.borrow().get(&id) {
+            if *v == version {
+                return pairs.clone();
+            }
+        }
+        let pairs = lang
+            .map(|l| self.syntax.bracket_pairs(l, text))
+            .unwrap_or_default();
+        self.bracket_cache
+            .borrow_mut()
+            .insert(id, (version, pairs.clone()));
+        pairs
     }
 
     pub fn refresh_tasks(&self) {

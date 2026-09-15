@@ -27,6 +27,9 @@ pub struct EditorChrome {
     pub indent_guide: Color,
     pub indent_guide_active: Color,
     pub bracket_match: Color,
+    pub bracket_1: Color,
+    pub bracket_2: Color,
+    pub bracket_3: Color,
 }
 
 pub fn zed_chrome() -> EditorChrome {
@@ -55,6 +58,9 @@ pub fn zed_chrome() -> EditorChrome {
         indent_guide: Color::from_rgb(0x3E, 0x44, 0x50),
         indent_guide_active: Color::from_rgb(0x52, 0x8B, 0xFF),
         bracket_match: Color::from_rgba(0x3D, 0xD6, 0x8C, 0x4B),
+        bracket_1: Color::from_rgb(0xE5, 0xC0, 0x7B),
+        bracket_2: Color::from_rgb(0x56, 0xB6, 0xC2),
+        bracket_3: Color::from_rgb(0xC6, 0x78, 0xDD),
     }
 }
 

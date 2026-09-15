@@ -146,6 +146,58 @@ impl SyntaxRegistry {
         None
     }
 
+    /// Every bracket pair in the buffer with nesting depth (0 = outermost).
+    /// Generic over node kinds via the same lookup as `enclosing_brackets`:
+    /// pairs are recorded through `paired_brackets` (direct or one wrapper
+    /// level down), depth = number of enclosing pairs. Feeds rainbow
+    /// colorization.
+    pub fn bracket_pairs(
+        &self,
+        lang: &str,
+        text: &str,
+    ) -> Vec<(Range<usize>, Range<usize>, usize)> {
+        let Some(language) = self.languages.get(lang) else {
+            return Vec::new();
+        };
+        let Ok(mut parser) = self.parser.lock() else {
+            return Vec::new();
+        };
+        parser.set_language(&language.ts_language).ok();
+        let Some(tree) = parser.parse(text, None) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut seen: Vec<usize> = Vec::new();
+        let mut stack: Vec<(tree_sitter::Node, usize)> =
+            vec![(tree.root_node(), 0)];
+        while let Some((node, depth)) = stack.pop() {
+            // Record this node's pair once (paired_brackets sees through
+            // one wrapper level, same as the caret lookup).
+            if let Some((open, close)) = paired_brackets(&node, text) {
+                if !seen.contains(&open.start) {
+                    seen.push(open.start);
+                    out.push((open, close, depth));
+                }
+            }
+            // Children of a pair-holding node nest one deeper; children of
+            // a transparent wrapper stay at this depth.
+            let child_depth = if direct_brackets(&node).is_some() {
+                depth + 1
+            } else {
+                depth
+            };
+            let mut cursor = node.walk();
+            let children: Vec<_> = node.children(&mut cursor).collect();
+            for child in children.into_iter().rev() {
+                if !child.is_named() {
+                    continue;
+                }
+                stack.push((child, child_depth));
+            }
+        }
+        out
+    }
+
     pub fn highlight(
         &self,
         lang: &str,
@@ -319,8 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn enclosing_brackets_nested() {
-        let reg = SyntaxRegistry::new();
+    fn enclosing_brackets_nested() {        let reg = SyntaxRegistry::new();
         let src = "fn f() {\n    foo(bar(1));\n}\n";
         let off = src.find("bar").unwrap() + 1;
         let pair = reg.enclosing_brackets("rust", src, off);
@@ -345,6 +396,35 @@ mod tests {
     fn unknown_language_empty() {
         let reg = SyntaxRegistry::new();
         assert!(reg.highlight("cobol", "hello").is_empty());
+        assert!(reg.bracket_pairs("cobol", "hello").is_empty());
+    }
+
+    #[test]
+    fn bracket_pairs_depth() {
+        let reg = SyntaxRegistry::new();
+        let src = "fn f() {\n    foo(bar(1));\n}\n";
+        let pairs = reg.bracket_pairs("rust", src);
+        let texts: Vec<(String, String, usize)> = pairs
+            .iter()
+            .map(|(o, c, d)| (src[o.clone()].to_string(), src[c.clone()].to_string(), *d))
+            .collect();
+        assert!(
+            texts.iter().any(|(o, c, d)| o == "{" && c == "}" && *d == 0),
+            "fn body braces at depth 0: {texts:?}"
+        );
+        let paren_depths: Vec<usize> = texts
+            .iter()
+            .filter(|(o, c, _)| o == "(" && c == ")")
+            .map(|(_, _, d)| *d)
+            .collect();
+        assert_eq!(paren_depths.len(), 3, "fn + two call paren pairs: {texts:?}");
+        assert!(paren_depths.contains(&0), "fn declarator at depth 0: {texts:?}");
+        assert!(paren_depths.contains(&1), "outer call at depth 1: {texts:?}");
+        assert!(paren_depths.contains(&2), "inner call at depth 2: {texts:?}");
+        let mut opens: Vec<usize> = pairs.iter().map(|(o, _, _)| o.start).collect();
+        opens.sort();
+        opens.dedup();
+        assert_eq!(opens.len(), pairs.len());
     }
 
     #[test]

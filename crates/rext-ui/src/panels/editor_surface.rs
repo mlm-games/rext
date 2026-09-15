@@ -717,7 +717,38 @@ fn paint_spans_seg(
     }
     pieces.sort_by_key(|(r, _)| r.start);
 
-    if pieces.is_empty() {
+    // Rainbow brackets: per-pair depth colors override syntax pieces on the
+    // bracket characters themselves.
+    let pairs = session.bracket_pairs(id, buf.version(), lang, &full_text);
+    let mut rainbow: Vec<(std::ops::Range<usize>, Color)> = Vec::new();
+    for (open, close, depth) in &pairs {
+        let color = match depth % 3 {
+            0 => chrome.bracket_1,
+            1 => chrome.bracket_2,
+            _ => chrome.bracket_3,
+        };
+        for br in [open, close] {
+            let n = byte_to_char.len() - 1;
+            let s_byte = byte_to_char[br.start.min(n)];
+            let e_byte = byte_to_char[br.end.min(n)];
+            let ls = buf.offset_of(rext_core::Point { row, column: 0 });
+            let le = ls + buf.line_len(row);
+            let s = s_byte.max(ls);
+            let e = e_byte.min(le);
+            if s >= e {
+                continue;
+            }
+            let cs = buf.point_of(s).column;
+            let ce = buf.point_of(e).column;
+            let d0 = ed_display_col(buf, row, cs).clamp(seg_start, seg_end);
+            let d1 = ed_display_col(buf, row, ce).clamp(seg_start, seg_end);
+            if d0 < d1 {
+                rainbow.push((d0 - seg_start..d1 - seg_start, color));
+            }
+        }
+    }
+
+    if pieces.is_empty() && rainbow.is_empty() {
         scope.draw_text_with_family(
             segment,
             Vec2 { x: text_x, y: baseline_y },
@@ -748,15 +779,38 @@ fn paint_spans_seg(
         );
     };
     let mut cursor = 0usize;
+    // Merge: syntax pieces provide the base, rainbow brackets override on
+    // their (single-char) ranges.
+    let mut merged: Vec<(std::ops::Range<usize>, Color)> = Vec::new();
     for (r, color) in pieces {
         if r.start > cursor {
-            draw_piece(scope, cursor, r.start, chrome.text);
+            merged.push((cursor..r.start, chrome.text));
         }
-        draw_piece(scope, r.start, r.end, color);
+        merged.push((r.clone(), color));
         cursor = cursor.max(r.end);
     }
     if cursor < n_chars {
-        draw_piece(scope, cursor, n_chars, chrome.text);
+        merged.push((cursor..n_chars, chrome.text));
+    }
+    for (rr, rcolor) in &rainbow {
+        let mut next: Vec<(std::ops::Range<usize>, Color)> = Vec::new();
+        for (r, color) in merged {
+            if r.end <= rr.start || r.start >= rr.end {
+                next.push((r, color));
+                continue;
+            }
+            if r.start < rr.start {
+                next.push((r.start..rr.start, color));
+            }
+            next.push((r.start.max(rr.start)..r.end.min(rr.end), *rcolor));
+            if r.end > rr.end {
+                next.push((rr.end..r.end, color));
+            }
+        }
+        merged = next;
+    }
+    for (r, color) in merged {
+        draw_piece(scope, r.start, r.end, color);
     }
 }
 
