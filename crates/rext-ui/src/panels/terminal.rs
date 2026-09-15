@@ -281,12 +281,72 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
     let tabs_scroll = tabs.clone();
     let tabs_input = tabs.clone();
     let tabs_resize = tabs.clone();
+    let tabs_down = tabs.clone();
+    let tabs_move = tabs.clone();
+    let tabs_up = tabs.clone();
+    // Drag-select anchor state lives in compose memory (like editor drag).
+    let selecting: Rc<std::cell::Cell<bool>> =
+        remember_with_key("rext:term_selecting", || std::cell::Cell::new(false));
+
+    // Viewport cell hit-test shared by down/move (plain paint row/col;
+    // paint maps row_idx directly, so no scroll offset here).
+    let hit_cell = Rc::new(move |x: f32, y: f32| -> (usize, usize) {
+        let adv = cell_advance();
+        let col = ((x - TEXT_PAD) / adv).floor().max(0.0) as usize;
+        let row = (y / LINE_H).floor().max(0.0) as usize;
+        (row, col)
+    });
 
     Canvas(
         Modifier::new()
             .fill_max_size()
             .background(hex_color(DEFAULT_BG))
             .focusable(true)
+            .cursor(repose_core::CursorIcon::Text)
+            .on_pointer_down({
+                let hit = hit_cell.clone();
+                let sel = selecting.clone();
+                move |ev: PointerEvent| {
+                    if !matches!(ev.event, PointerEventKind::Down(PointerButton::Primary)) {
+                        return;
+                    }
+                    // Shift+click extends; plain click starts a new selection.
+                    // A click without drag clears (handled on up with no move).
+                    sel.set(true);
+                    let (row, col) = hit(ev.position.x, ev.position.y);
+                    if let Some(t) = tabs_down.borrow().get(ai) {
+                        if let Ok(mut g) = t.grid.lock() {
+                            if !ev.modifiers.shift {
+                                g.clear_selection();
+                            }
+                            g.select_to(row, col);
+                        }
+                    }
+                    ev.consume();
+                }
+            })
+            .on_pointer_move({
+                let hit = hit_cell.clone();
+                let sel = selecting.clone();
+                move |ev: PointerEvent| {
+                    if !sel.get() {
+                        return;
+                    }
+                    let (row, col) = hit(ev.position.x, ev.position.y);
+                    if let Some(t) = tabs_move.borrow().get(ai) {
+                        if let Ok(mut g) = t.grid.lock() {
+                            g.select_to(row, col);
+                        }
+                    }
+                    repose_core::request_frame();
+                }
+            })
+            .on_pointer_up({
+                let sel = selecting.clone();
+                move |_ev: PointerEvent| {
+                    sel.set(false);
+                }
+            })
             .on_scroll(move |delta: Vec2| {
                 if let Some(t) = tabs_scroll.borrow_mut().get_mut(ai) {
                     t.scroll = (t.scroll + delta.y).max(0.0);
@@ -419,9 +479,30 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                     }
                     Key::Character(c) => {
                         if m.ctrl || m.command {
+                            // Ctrl+C with an active selection copies (Lathe
+                            // Copy); otherwise SIGINT goes to the pty.
+                            // Ctrl+Shift+C always copies.
+                            let cu = c.to_ascii_uppercase();
+                            if cu == 'C' && (m.shift || has_selection(&tabs_input, ai)) {
+                                copy_selection(&tabs_input, ai);
+                                return true;
+                            }
+                            if cu == 'V' && m.shift {
+                                if let Some(text) = repose_core::clipboard::paste_text() {
+                                    // Bracketed paste straight to the pty.
+                                    let tabs = tabs_input.clone();
+                                    let t = tabs.borrow();
+                                    if let Some(tab) = t.get(ai) {
+                                        if let Some(s) = &tab.session {
+                                            s.write_input(text.as_bytes());
+                                            return true;
+                                        }
+                                    }
+                                }
+                                return false;
+                            }
                             // Ctrl+letter → control code; Ctrl+symbol maps
                             // to its xterm equivalent.
-                            let cu = c.to_ascii_uppercase();
                             match cu {
                                 'A'..='Z' => vec![(cu as u8) - b'A' + 1],
                                 '[' | '{' => vec![0x1b],
@@ -504,6 +585,9 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                 drop(t);
                 if let Some(t) = tabs.borrow_mut().get_mut(ai) {
                     t.scroll = 0.0;
+                    if let Ok(mut g) = t.grid.lock() {
+                        g.clear_selection();
+                    }
                 }
                 true
             }),
@@ -527,6 +611,24 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
             paint_term(scope, &grid, tabs_resize.clone(), ai, w, h, cols, rows);
         },
     )
+}
+
+fn has_selection(tabs: &Rc<RefCell<Vec<TermTab>>>, ai: usize) -> bool {
+    tabs.borrow()
+        .get(ai)
+        .and_then(|t| t.grid.lock().ok().map(|g| g.selected_text().is_some()))
+        .unwrap_or(false)
+}
+
+fn copy_selection(tabs: &Rc<RefCell<Vec<TermTab>>>, ai: usize) {
+    let text = tabs
+        .borrow()
+        .get(ai)
+        .and_then(|t| t.grid.lock().ok().and_then(|g| g.selected_text()));
+    if let Some(text) = text {
+        repose_core::clipboard::copy_to_clipboard(&text);
+        repose_core::clipboard::set_primary_selection(&text);
+    }
 }
 
 fn paint_term(
@@ -607,6 +709,7 @@ fn paint_term(
                     || c2.attr.faint != faint0
                     || c2.attr.reverse != rev0
                     || c2.attr.underline != ul0
+                    || g.is_selected(row_idx, cj) != g.is_selected(row_idx, ci)
                 {
                     break;
                 }
@@ -614,6 +717,25 @@ fn paint_term(
                 run_cells += 1;
                 cj += 1;
             }
+            // Selected cells paint reversed (standard terminal selection).
+            let (fg0, bg0, fg_raw0, bg_raw0) = if g.is_selected(row_idx, ci) {
+                let (mut a, mut b, mut ra, mut rb) = (fg0, bg0, fg_raw0, bg_raw0);
+                std::mem::swap(&mut a, &mut b);
+                std::mem::swap(&mut ra, &mut rb);
+                // kind 0 after the swap means "was default": resolve the
+                // other side's default explicitly.
+                if a == 0 {
+                    ra = DEFAULT_BG;
+                    a = 2;
+                }
+                if b == 0 {
+                    rb = DEFAULT_FG;
+                    b = 2;
+                }
+                (a, b, ra, rb)
+            } else {
+                (fg0, bg0, fg_raw0, bg_raw0)
+            };
             let bg = match bg0 {
                 0 => None,
                 1 if bg_raw0 < 16 => Some(PALETTE[(bg_raw0 & 15) as usize]),

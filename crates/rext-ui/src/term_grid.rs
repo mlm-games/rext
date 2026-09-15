@@ -108,6 +108,9 @@ pub struct TermGrid {
     alt: Option<Vec<Vec<TermCell>>>,
     saved_cursor: (usize, usize),
     cur_attr: CellAttr,
+    /// Drag selection as viewport ((row, col), (row, col)), rows indexed
+    /// into the visible window like the cursor.
+    pub selection: Option<((usize, usize), (usize, usize))>,
 }
 
 impl TermGrid {
@@ -122,6 +125,7 @@ impl TermGrid {
             alt: None,
             saved_cursor: (0, 0),
             cur_attr: CellAttr::plain(),
+            selection: None,
         };
         g.ensure_rows();
         g
@@ -240,6 +244,7 @@ impl TermGrid {
         if self.alt.is_some() {
             if self.cursor.0 >= self.rows {
                 self.cursor.0 = self.rows - 1;
+                self.selection = None;
                 // scroll alt screen
                 if let Some(alt) = &mut self.alt {
                     let blank = vec![TermCell::default(); self.cols];
@@ -250,6 +255,7 @@ impl TermGrid {
         } else {
             if self.cursor.0 >= self.rows {
                 self.cursor.0 = self.rows - 1;
+                self.selection = None;
                 self.lines.push_back(self.blank_row());
                 while self.lines.len() > self.scrollback + self.rows {
                     self.lines.pop_front();
@@ -363,6 +369,89 @@ impl TermGrid {
         }
     }
 
+    /// Begin/extend a drag selection (viewport row/col). Any parser write
+    /// or scroll clears it; resize clears it too.
+    pub fn select_to(&mut self, row: usize, col: usize) {
+        let row = row.min(self.rows.saturating_sub(1));
+        let col = col.min(self.cols.saturating_sub(1));
+        match self.selection {
+            None => self.selection = Some(((row, col), (row, col))),
+            Some((a, _)) => self.selection = Some((a, (row, col))),
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    fn selection_ordered(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, b) = self.selection?;
+        if (a.0, a.1) <= (b.0, b.1) {
+            Some((a, b))
+        } else {
+            Some((b, a))
+        }
+    }
+
+    /// Is viewport cell (row, col) inside the selection?
+    pub fn is_selected(&self, row: usize, col: usize) -> bool {
+        let Some(((r0, c0), (r1, c1))) = self.selection_ordered() else {
+            return false;
+        };
+        if row < r0 || row > r1 {
+            return false;
+        }
+        if r0 == r1 {
+            return col >= c0 && col <= c1;
+        }
+        if row == r0 {
+            return col >= c0;
+        }
+        if row == r1 {
+            return col <= c1;
+        }
+        true
+    }
+
+    /// Selected text (Lathe `selection_to_string`): per-line trailing
+    /// whitespace trimmed, lines joined with `\n`.
+    pub fn selected_text(&self) -> Option<String> {
+        let ((r0, c0), (r1, c1)) = self.selection_ordered()?;
+        if (r0, c0) == (r1, c1) {
+            return None;
+        }
+        let vis = self.visible();
+        let mut lines: Vec<String> = Vec::new();
+        for (i, row) in vis.iter().enumerate().take(self.rows) {
+            if i < r0 || i > r1 {
+                continue;
+            }
+            let (s, e) = if r0 == r1 {
+                (c0, c1.saturating_add(1))
+            } else if i == r0 {
+                (c0, row.len())
+            } else if i == r1 {
+                (0, c1.saturating_add(1))
+            } else {
+                (0, row.len())
+            };
+            let text: String = row
+                .get(s.min(row.len())..e.min(row.len()))
+                .unwrap_or(&[])
+                .iter()
+                .map(|c| c.ch)
+                .collect();
+            lines.push(text.trim_end().to_string());
+        }
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        Some(lines.join("\n"))
+    }
+
     pub fn move_to(&mut self, row: usize, col: usize) {
         self.cursor.0 = row.min(self.rows.saturating_sub(1));
         self.cursor.1 = col.min(self.cols.saturating_sub(1));
@@ -375,6 +464,7 @@ impl TermGrid {
     }
 
     pub fn clear_screen(&mut self) {
+        self.selection = None;
         if self.alt.is_some() {
             if let Some(alt) = &mut self.alt {
                 for row in alt.iter_mut() {
@@ -433,6 +523,7 @@ impl TermGrid {
     pub fn resize(&mut self, cols: usize, rows: usize) {
         self.cols = cols.max(1);
         self.rows = rows.max(1);
+        self.selection = None;
         if let Some(alt) = &mut self.alt {
             alt.clear();
         } else {
@@ -526,5 +617,58 @@ mod tests {
         let v = g.visible();
         assert_eq!(v[0][3].ch, ' ');
         assert_eq!(v[1][0].ch, 'あ');
+    }
+
+    #[test]
+    fn selection_text_trims_and_joins() {
+        let mut g = TermGrid::new(10, 4);
+        for c in "hello".chars() {
+            g.put(c);
+        }
+        g.put('\n');
+        for c in "world".chars() {
+            g.put(c);
+        }
+        assert!(g.selected_text().is_none());
+        g.select_to(0, 1);
+        g.select_to(1, 3);
+        assert!(g.is_selected(0, 1));
+        assert!(g.is_selected(0, 9));
+        assert!(g.is_selected(1, 0));
+        assert!(!g.is_selected(1, 4));
+        assert!(!g.is_selected(2, 0));
+        assert_eq!(g.selected_text().as_deref(), Some("ello\nworl"));
+        g.clear_selection();
+        assert!(g.selected_text().is_none());
+    }
+
+    #[test]
+    fn selection_single_point_is_empty() {
+        let mut g = TermGrid::new(10, 2);
+        g.select_to(0, 3);
+        assert!(g.selected_text().is_none());
+    }
+
+    #[test]
+    fn scroll_and_resize_clear_selection() {
+        let mut g = TermGrid::new(10, 2);
+        g.scrollback = 5;
+        for c in "abcdef".chars() {
+            g.put(c);
+        }
+        g.select_to(0, 0);
+        g.select_to(0, 3);
+        assert_eq!(g.selected_text().as_deref(), Some("abcd"));
+        for _ in 0..5 {
+            g.put('\n');
+        }
+        assert!(g.selected_text().is_none());
+        for c in "abcdef".chars() {
+            g.put(c);
+        }
+        g.select_to(0, 0);
+        g.select_to(0, 3);
+        g.resize(12, 3);
+        assert!(g.selected_text().is_none());
     }
 }
