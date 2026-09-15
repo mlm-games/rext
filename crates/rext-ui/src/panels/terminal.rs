@@ -63,54 +63,19 @@ struct TermTab {
     scroll: f32,
     title: String,
     dead: bool,
+    /// Spawn requested but deferred until first paint knows the real size.
+    /// (cwd, task): task None = interactive shell.
+    pending_spawn: Option<(std::path::PathBuf, Option<ResolvedTask>)>,
 }
 
-fn spawn_tab(cwd: std::path::PathBuf, cols: u16, rows: u16) -> TermTab {
-    let grid = new_shared_grid(cols as usize, rows as usize);
-    match PtySession::spawn(grid.clone(), cwd, cols, rows, None) {
-        Ok(s) => {
-            let title = s.title.lock().map(|t| t.clone()).unwrap_or_default();
-            TermTab {
-                session: Some(s),
-                grid,
-                scroll: 0.0,
-                title,
-                dead: false,
-            }
-        }
-        Err(e) => {
-            log::error!("pty spawn: {e:?}");
-            TermTab {
-                session: None,
-                grid,
-                scroll: 0.0,
-                title: format!("spawn failed: {e}"),
-                dead: true,
-            }
-        }
-    }
-}
-
-fn spawn_task_tab(task: &ResolvedTask, cols: u16, rows: u16) -> TermTab {
-    let grid = new_shared_grid(cols as usize, rows as usize);
-    match PtySession::spawn_task(grid.clone(), task, cols, rows) {
-        Ok(s) => TermTab {
-            session: Some(s),
-            grid,
-            scroll: 0.0,
-            title: task.resolved_label.clone(),
-            dead: false,
-        },
-        Err(e) => {
-            log::error!("task spawn: {e:?}");
-            TermTab {
-                session: None,
-                grid,
-                scroll: 0.0,
-                title: format!("task failed: {e}"),
-                dead: true,
-            }
-        }
+fn blank_tab(cols: usize, rows: usize) -> TermTab {
+    TermTab {
+        session: None,
+        grid: new_shared_grid(cols, rows),
+        scroll: 0.0,
+        title: "terminal".into(),
+        dead: false,
+        pending_spawn: None,
     }
 }
 
@@ -125,7 +90,9 @@ pub fn TerminalPanel(session: SessionRef) -> View {
         remember_with_key("rext:term_active", || RefCell::new(0usize));
 
     if tabs.borrow().is_empty() {
-        tabs.borrow_mut().push(spawn_tab(cwd.clone(), 80, 24));
+        let mut t = blank_tab(80, 24);
+        t.pending_spawn = Some((cwd.clone(), None));
+        tabs.borrow_mut().push(t);
     }
 
     let queued: Vec<ResolvedTask> = session.pending_spawns.borrow_mut().drain(..).collect();
@@ -133,7 +100,9 @@ pub fn TerminalPanel(session: SessionRef) -> View {
         let mut ts = tabs.borrow_mut();
         let mut a = active.borrow_mut();
         for task in queued {
-            ts.push(spawn_task_tab(&task, 80, 24));
+            let mut t = blank_tab(80, 24);
+            t.pending_spawn = Some((cwd.clone(), Some(task)));
+            ts.push(t);
             *a = ts.len() - 1;
         }
     }
@@ -219,9 +188,9 @@ pub fn TerminalPanel(session: SessionRef) -> View {
             Box(Modifier::new()
                 .size(Dp(24.0), Dp(24.0))
                 .on_click(move || {
-                    tabs_new
-                        .borrow_mut()
-                        .push(spawn_tab(cwd_new.clone(), 80, 24));
+                    let mut t = blank_tab(80, 24);
+                    t.pending_spawn = Some((cwd_new.clone(), None));
+                    tabs_new.borrow_mut().push(t);
                     repose_core::request_frame();
                 }))
             .child(
@@ -513,6 +482,68 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
             let adv = cell_advance();
             let cols = ((w / adv) as usize).max(20).min(400);
             let rows = ((h / LINE_H) as usize).max(5).min(200);
+            // Deferred spawn: the pty starts at the measured size, so the
+            // child never draws a frame for a wrong (80x24) grid.
+            let pending = tabs_key
+                .borrow()
+                .get(ai)
+                .and_then(|t| t.pending_spawn.clone());
+            if let Some((cwd, task)) = pending {
+                let grid2 = new_shared_grid(cols, rows);
+                let tab = match task {
+                    None => match PtySession::spawn(
+                        grid2.clone(),
+                        cwd,
+                        cols as u16,
+                        rows as u16,
+                        None,
+                    ) {
+                        Ok(s) => {
+                            let title = s.title.lock().map(|t| t.clone()).unwrap_or_default();
+                            TermTab {
+                                session: Some(s),
+                                grid: grid2,
+                                scroll: 0.0,
+                                title,
+                                dead: false,
+                                pending_spawn: None,
+                            }
+                        }
+                        Err(e) => {
+                            log::error!("pty spawn: {e:?}");
+                            let mut t = blank_tab(cols, rows);
+                            t.title = format!("spawn failed: {e}");
+                            t.dead = true;
+                            t
+                        }
+                    },
+                    Some(task) => match PtySession::spawn_task(
+                        grid2.clone(),
+                        &task,
+                        cols as u16,
+                        rows as u16,
+                    ) {
+                        Ok(s) => TermTab {
+                            session: Some(s),
+                            grid: grid2,
+                            scroll: 0.0,
+                            title: task.resolved_label.clone(),
+                            dead: false,
+                            pending_spawn: None,
+                        },
+                        Err(e) => {
+                            log::error!("task spawn: {e:?}");
+                            let mut t = blank_tab(cols, rows);
+                            t.title = format!("task failed: {e}");
+                            t.dead = true;
+                            t
+                        }
+                    },
+                };
+                if let Some(slot) = tabs_key.borrow_mut().get_mut(ai) {
+                    *slot = tab;
+                }
+            }
             if let Some(t) = tabs_key.borrow().get(ai) {
                 if let Some(s) = &t.session {
                     let (cc, rr) = (cols as u16, rows as u16);
@@ -524,7 +555,13 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                     }
                 }
             }
-            paint_term(scope, &grid, tabs_resize.clone(), ai, w, h, cols, rows);
+            // The grid handle may have been replaced by the deferred spawn.
+            let grid_now = tabs_key
+                .borrow()
+                .get(ai)
+                .map(|t| t.grid.clone())
+                .unwrap_or_else(|| grid.clone());
+            paint_term(scope, &grid_now, tabs_resize.clone(), ai, w, h, cols, rows);
         },
     )
 }
