@@ -571,7 +571,7 @@ fn paint_term(
             }
             let cells = if cell.wide == 1 { 2 } else { 1 };
             let x = TEXT_PAD + ci as f32 * cell_w;
-            let cw = cell_w * cells as f32;
+            let _cw = cell_w * cells as f32;
             let (mut fg_kind, mut bg_kind, mut fg_raw, mut bg_raw) = (
                 cell.attr.fg_kind,
                 cell.attr.bg_kind,
@@ -582,25 +582,8 @@ fn paint_term(
                 std::mem::swap(&mut fg_kind, &mut bg_kind);
                 std::mem::swap(&mut fg_raw, &mut bg_raw);
             }
-            let bg = match bg_kind {
-                0 => None,
-                1 if bg_raw < 16 => Some(PALETTE[(bg_raw & 15) as usize]),
-                1 => Some(ansi256(bg_raw)),
-                _ => Some(bg_raw),
-            };
-            if let Some(bg) = bg {
-                scope.draw_rect(
-                    Rect {
-                        x,
-                        y,
-                        w: cw,
-                        h: LINE_H,
-                    },
-                    hex_color(bg),
-                    Px(0.0),
-                );
-            }
             // Extend the run while fg/bg/attrs match and cells are narrow.
+            // The bg rect spans the WHOLE run (not just the first cell).
             let mut run = String::new();
             let mut run_cells = 0usize;
             let fg0 = fg_kind;
@@ -627,13 +610,27 @@ fn paint_term(
                 {
                     break;
                 }
-                if c2.ch != ' ' {
-                    run.push(c2.ch);
-                } else {
-                    run.push(' ');
-                }
+                run.push(c2.ch);
                 run_cells += 1;
                 cj += 1;
+            }
+            let bg = match bg0 {
+                0 => None,
+                1 if bg_raw0 < 16 => Some(PALETTE[(bg_raw0 & 15) as usize]),
+                1 => Some(ansi256(bg_raw0)),
+                _ => Some(bg_raw0),
+            };
+            if let Some(bg) = bg {
+                scope.draw_rect(
+                    Rect {
+                        x,
+                        y,
+                        w: cell_w * run_cells as f32,
+                        h: LINE_H,
+                    },
+                    hex_color(bg),
+                    Px(0.0),
+                );
             }
             let text: String = run;
             if !text.trim().is_empty() {
