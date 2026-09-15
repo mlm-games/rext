@@ -13,6 +13,7 @@ mod snippet;
 mod syntax;
 mod tasks;
 mod workspace;
+pub mod worktree;
 
 pub use buffer::{Buffer, BufferId, Point};
 pub use diagnostics::{Diagnostic, DiagnosticEntry, DiagnosticSet, DiagnosticsStore, Severity};
@@ -26,3 +27,4 @@ pub use selection::{Selection, SelectionGoal, Selections};
 pub use snippet::{Snippet, SnippetError, TabStop};
 pub use tasks::{ResolvedTask, TaskContext, TaskId, TaskInventory, TaskTemplate, VariableName, load_vscode_tasks};
 pub use workspace::{BufferHandle, Cmd, Workspace, clamp_point_pub};
+pub use worktree::{IgnoreStack, WorktreeWatcher, stack_for_dir, stack_for_root};

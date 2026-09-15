@@ -19,6 +19,7 @@ material_symbols! {
 
 pub fn FileTreePanel(session: SessionRef) -> View {
     let th = theme();
+    session.poll_watch();
     let (root_name, entries) = {
         let ws = session.ws.borrow();
         let name = ws

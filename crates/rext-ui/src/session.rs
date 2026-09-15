@@ -1,4 +1,4 @@
-use rext_core::{BufferId, BufferSnapshot, Cmd, DiagnosticsStore, DiffStore, LspManager, ResolvedTask, SyntaxRegistry, TaskContext, TaskInventory, Workspace};
+use rext_core::{BufferId, BufferSnapshot, Cmd, DiagnosticsStore, DiffStore, IgnoreStack, LspManager, ResolvedTask, SyntaxRegistry, TaskContext, TaskInventory, Workspace, WorktreeWatcher};
 use repose_core::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,6 +28,8 @@ pub struct Session {
     pub syntax: SyntaxRegistry,
     pub lsp: RefCell<LspManager>,
     pub lsp_enabled: Mutable<bool>,
+    watcher: RefCell<Option<WorktreeWatcher>>,
+    ignore: RefCell<IgnoreStack>,
     syntax_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, rext_core::Scope)>)>>,
 }
 
@@ -334,7 +336,9 @@ impl Session {
             tree.drain(idx + 1..end);
         } else {
             tree[idx].expanded = true;
-            let children = list_dir(&entry.path, entry.depth + 1);
+            let root = self.ws.borrow().root.clone();
+            let stack = stack_for_path(&root, &entry.path);
+            let children = list_dir_filtered(&entry.path, entry.depth + 1, &stack);
             let tail = tree.split_off(idx + 1);
             tree.extend(children);
             tree.extend(tail);
@@ -345,6 +349,9 @@ impl Session {
 
     /// Re-read the root directory, preserving expansion state.
     pub fn refresh_tree(&self) {
+        // Rebuild the root ignore stack first (.gitignore may have changed).
+        let root = self.ws.borrow().root.clone();
+        *self.ignore.borrow_mut() = rext_core::stack_for_root(&root);
         let expanded: std::collections::HashSet<PathBuf> = self
             .tree
             .borrow()
@@ -352,7 +359,6 @@ impl Session {
             .filter(|e| e.is_dir && e.expanded)
             .map(|e| e.path.clone())
             .collect();
-        let root = self.ws.borrow().root.clone();
         let mut tree = list_dir(&root, 0);
         // Re-expand previously open dirs (one level deep each; deeper state
         // is rebuilt on demand as the user opens).
@@ -360,7 +366,8 @@ impl Session {
         while i < tree.len() {
             if tree[i].is_dir && expanded.contains(&tree[i].path) {
                 tree[i].expanded = true;
-                let children = list_dir(&tree[i].path, tree[i].depth + 1);
+                let stack = stack_for_path(&root, &tree[i].path);
+                let children = list_dir_filtered(&tree[i].path, tree[i].depth + 1, &stack);
                 let tail = tree.split_off(i + 1);
                 tree.extend(children);
                 tree.extend(tail);
@@ -369,6 +376,20 @@ impl Session {
         }
         *self.tree.borrow_mut() = tree;
         self.bump();
+    }
+
+    /// Drain pending filesystem events; refresh the tree if anything
+    /// changed. Called every compose of the file tree panel.
+    pub fn poll_watch(&self) {
+        let changed = self
+            .watcher
+            .borrow()
+            .as_ref()
+            .map(|w| w.drain())
+            .unwrap_or(0);
+        if changed > 0 {
+            self.refresh_tree();
+        }
     }
 
     /// Collapse every expanded directory.
@@ -417,7 +438,8 @@ impl Session {
                 // expand without bumping per step
                 let mut tree = self.tree.borrow_mut();
                 tree[i].expanded = true;
-                let children = list_dir(&tree[i].path, tree[i].depth + 1);
+                let stack = stack_for_path(&root, &tree[i].path);
+                let children = list_dir_filtered(&tree[i].path, tree[i].depth + 1, &stack);
                 let tail = tree.split_off(i + 1);
                 tree.extend(children);
                 tree.extend(tail);
@@ -427,16 +449,35 @@ impl Session {
     }
 }
 
+/// Ignore stack for `dir`: root stack + each `.gitignore` down the path.
+fn stack_for_path(root: &Path, dir: &Path) -> IgnoreStack {
+    let mut stack = rext_core::stack_for_root(root);
+    let Ok(rel) = dir.strip_prefix(root) else {
+        return stack;
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        if cur.is_dir() {
+            stack = rext_core::stack_for_dir(&stack, &cur);
+        }
+    }
+    stack
+}
+
 pub fn list_dir(dir: &Path, depth: usize) -> Vec<TreeEntry> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
+    list_dir_filtered(dir, depth, &rext_core::stack_for_root(dir))
+}
+
+fn list_dir_filtered(dir: &Path, depth: usize, stack: &IgnoreStack) -> Vec<TreeEntry> {    let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
     };
     let mut v: Vec<_> = rd
         .flatten()
         .filter(|e| {
-            let n = e.file_name();
-            let n = n.to_string_lossy();
-            !n.starts_with('.') && n != "target"
+            let p = e.path();
+            let is_dir = p.is_dir();
+            !stack.is_abs_path_ignored(&p, is_dir)
         })
         .map(|e| {
             let p = e.path();
@@ -471,6 +512,14 @@ pub fn use_session() -> SessionRef {
         let tree = list_dir(&root, 0);
         let mut inventory = TaskInventory::default();
         inventory.refresh(&root);
+        let ignore = rext_core::stack_for_root(&root);
+        let watcher = WorktreeWatcher::watch(&root, || {
+            #[cfg(target_arch = "wasm32")]
+            repose_core::request_frame();
+            #[cfg(not(target_arch = "wasm32"))]
+            repose_platform::wake_event_loop();
+        })
+        .ok();
         // NOTE: plain `Mutable::new` here, NOT `remember_mutable_with_key`:
         // this closure already runs inside `remember_with_key`'s init, which
         // holds the composer borrow - a nested remember would panic with
@@ -496,6 +545,8 @@ pub fn use_session() -> SessionRef {
             syntax: SyntaxRegistry::new(),
             lsp: RefCell::new(LspManager::new()),
             lsp_enabled: Mutable::new(false),
+            watcher: RefCell::new(watcher),
+            ignore: RefCell::new(ignore),
             syntax_cache: RefCell::new(HashMap::new()),
             ws: RefCell::new(Workspace::new(root, initial)),
         }

@@ -23,3 +23,5 @@ tree-sitter-python.workspace = true
 rust-embed.workspace = true
 lsp-server.workspace = true
 lsp-types.workspace = true
+ignore.workspace = true
+notify.workspace = true
