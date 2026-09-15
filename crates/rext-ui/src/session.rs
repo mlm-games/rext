@@ -15,6 +15,8 @@ pub struct Session {
     pub palette_sel: Mutable<usize>,
     pub tree: RefCell<Vec<TreeEntry>>,
     recent: RefCell<Vec<String>>,
+    search_history: RefCell<Vec<String>>,
+    search_history_idx: RefCell<Option<usize>>,
     pub diagnostics: RefCell<DiagnosticsStore>,
     pub tasks: RefCell<TaskInventory>,
     pub pending_spawns: RefCell<Vec<ResolvedTask>>,
@@ -25,6 +27,12 @@ pub struct Session {
     pub search_query: Mutable<String>,
     pub search_case: Mutable<bool>,
     pub search_word: Mutable<bool>,
+    pub search_regex: Mutable<bool>,
+    pub search_replace: Mutable<String>,
+    pub search_include: Mutable<String>,
+    pub search_exclude: Mutable<String>,
+    pub search_filters_open: Mutable<bool>,
+    pub search_replace_open: Mutable<bool>,
     pub soft_wrap: Mutable<bool>,
     pub syntax: SyntaxRegistry,
     pub lsp: RefCell<LspManager>,
@@ -58,6 +66,198 @@ impl Session {
 
     pub fn recent_commands(&self) -> Vec<String> {
         self.recent.borrow().clone()
+    }
+
+    pub fn push_search_history(&self, q: &str) {
+        if q.is_empty() {
+            return;
+        }
+        let mut h = self.search_history.borrow_mut();
+        h.retain(|x| x != q);
+        h.insert(0, q.to_string());
+        h.truncate(64);
+        *self.search_history_idx.borrow_mut() = None;
+    }
+
+    /// Lathe NextHistoryQuery / PreviousHistoryQuery.
+    pub fn search_history_step(&self, newer: bool) {
+        let len = self.search_history.borrow().len();
+        if len == 0 {
+            return;
+        }
+        let next = match *self.search_history_idx.borrow() {
+            None => {
+                if newer {
+                    None
+                } else {
+                    Some(0)
+                }
+            }
+            Some(i) => {
+                if newer {
+                    if i == 0 { None } else { Some(i - 1) }
+                } else {
+                    Some((i + 1).min(len - 1))
+                }
+            }
+        };
+        *self.search_history_idx.borrow_mut() = next;
+        let text = next
+            .and_then(|i| self.search_history.borrow().get(i).cloned())
+            .unwrap_or_default();
+        self.search_query.set(text);
+    }
+
+    /// Lathe ReplaceAll: apply `replacement` to every current project hit.
+    /// Each touched buffer gets one undoable "replace" transaction.
+    /// Returns (files_touched, replacements).
+    pub fn search_replace_all(&self) -> (usize, usize) {
+        use rext_core::{Edit, SearchOptions, SearchQuery};
+        let hits = crate::panels::search_panel::run_search(self);
+        if hits.is_empty() {
+            return (0, 0);
+        }
+        let replacement = self.search_replace.get().clone();
+        let q = self.search_query.get().clone();
+        let opts = SearchOptions {
+            case_sensitive: *self.search_case.get(),
+            whole_word: *self.search_word.get(),
+            regex: *self.search_regex.get(),
+            include_globs: self.search_include.get().clone(),
+            exclude_globs: self.search_exclude.get().clone(),
+            ..Default::default()
+        };
+        let query = if opts.regex {
+            SearchQuery::regex(&q, opts)
+        } else {
+            SearchQuery::text(&q, opts)
+        };
+        let Ok(query) = query else {
+            return (0, 0);
+        };
+        // Group hits per file; resolve buffer or open from disk.
+        let mut by_path: std::collections::HashMap<std::path::PathBuf, Vec<&rext_core::SearchHit>> =
+            std::collections::HashMap::new();
+        for h in &hits {
+            by_path.entry(h.path.clone()).or_default().push(h);
+        }
+        let mut files = 0usize;
+        let mut count = 0usize;
+        let mut ws = self.ws.borrow_mut();
+        for (path, path_hits) in by_path {
+            let id = match ws.open_path(&path) {
+                Ok(id) => id,
+                Err(_) => continue,
+            };
+            let Some(h) = ws.buffers.get_mut(&id) else {
+                continue;
+            };
+            // Byte ranges per hit, converted to char cols (buffer
+            // offsets are char-based; find_bar uses the same conversion).
+            let mut edits: Vec<(usize, usize, String)> = Vec::new();
+            for hit in path_hits {
+                let line = h.buffer.line(hit.row);
+                let to_col = |b: usize| {
+                    line.as_bytes()[..b.min(line.len())]
+                        .iter()
+                        .filter(|&&c| (c & 0xC0) != 0x80)
+                        .count()
+                };
+                let line_start = h.buffer.offset_of(rext_core::Point {
+                    row: hit.row,
+                    column: 0,
+                });
+                for r in &hit.ranges {
+                    let Some(rep) =
+                        query.replacement_for(&line, r.clone(), &replacement)
+                    else {
+                        continue;
+                    };
+                    edits.push((
+                        line_start + to_col(r.start),
+                        line_start + to_col(r.end),
+                        rep,
+                    ));
+                }
+            }
+            if edits.is_empty() {
+                continue;
+            }
+            edits.sort_by(|a, b| b.0.cmp(&a.0));
+            let caret = h.head();
+            h.history.begin("replace", caret);
+            for (s, e, rep) in &edits {
+                let old = h.buffer.slice_chars(*s, *e);
+                h.history.apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
+                h.history.apply(
+                    &mut h.buffer,
+                    Edit::Insert {
+                        at: *s,
+                        text: rep.clone(),
+                    },
+                );
+                count += 1;
+            }
+            h.history.commit(caret);
+            files += 1;
+        }
+        drop(ws);
+        self.refresh_diffs();
+        self.bump();
+        (files, count)
+    }
+
+    /// Lathe SelectAllMatches: multi-cursor on every current hit in the
+    /// active buffer. Primary = last (rotation convention).
+    pub fn search_select_all(&self) {
+        use rext_core::Selection;
+        let active_path = self
+            .ws
+            .borrow()
+            .active()
+            .and_then(|h| h.buffer.path().map(|p| p.to_path_buf()));
+        let Some(active_path) = active_path else {
+            return;
+        };
+        let hits = crate::panels::search_panel::run_search(self);
+        let mut ws = self.ws.borrow_mut();
+        let active = match ws.active_id() {
+            Some(id) => id,
+            None => return,
+        };
+        let Some(h) = ws.buffers.get_mut(&active) else {
+            return;
+        };
+        let mut sels: Vec<Selection> = Vec::new();
+        for hit in hits.iter().filter(|x| x.path == active_path) {
+            let line = h.buffer.line(hit.row);
+            let to_col = |b: usize| {
+                line.as_bytes()[..b.min(line.len())]
+                    .iter()
+                    .filter(|&&c| (c & 0xC0) != 0x80)
+                    .count()
+            };
+            for r in &hit.ranges {
+                let s = rext_core::Point {
+                    row: hit.row,
+                    column: to_col(r.start),
+                };
+                let e = rext_core::Point {
+                    row: hit.row,
+                    column: to_col(r.end),
+                };
+                let mut sel = Selection::caret(s);
+                sel.set_head(e, rext_core::SelectionGoal::None);
+                sels.push(sel);
+            }
+        }
+        if sels.is_empty() {
+            return;
+        }
+        h.history.seal();
+        h.selections.replace_all_no_merge(sels);
+        drop(ws);
+        self.bump();
     }
 
     pub fn dispatch(&self, cmd: Cmd, extend: bool) {
@@ -543,6 +743,8 @@ pub fn use_session() -> SessionRef {
             palette_query: Mutable::new(String::new()),
             palette_sel: Mutable::new(0usize),
             recent: RefCell::new(Vec::new()),
+            search_history: RefCell::new(Vec::new()),
+            search_history_idx: RefCell::new(None),
             tree: RefCell::new(tree),
             diagnostics: RefCell::new(DiagnosticsStore::default()),
             tasks: RefCell::new(inventory),
@@ -554,6 +756,12 @@ pub fn use_session() -> SessionRef {
             search_query: Mutable::new(String::new()),
             search_case: Mutable::new(false),
             search_word: Mutable::new(false),
+            search_regex: Mutable::new(false),
+            search_replace: Mutable::new(String::new()),
+            search_include: Mutable::new(String::new()),
+            search_exclude: Mutable::new(String::new()),
+            search_filters_open: Mutable::new(false),
+            search_replace_open: Mutable::new(false),
             soft_wrap: Mutable::new(std::env::var("REXT_WRAP").is_ok_and(|v| v == "1")),
             syntax: SyntaxRegistry::new(),
             lsp: RefCell::new(LspManager::new()),

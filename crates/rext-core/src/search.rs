@@ -7,8 +7,11 @@ pub struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub include_ignored: bool,
+    pub regex: bool,
     pub max_results: usize,
     pub max_file_size: u64,
+    pub include_globs: String,
+    pub exclude_globs: String,
 }
 
 impl Default for SearchOptions {
@@ -17,8 +20,52 @@ impl Default for SearchOptions {
             case_sensitive: false,
             whole_word: false,
             include_ignored: false,
+            regex: false,
             max_results: 1000,
             max_file_size: 4 * 1024 * 1024,
+            include_globs: String::new(),
+            exclude_globs: String::new(),
+        }
+    }
+}
+
+/// Comma-separated glob list (`src/**/*.rs, vendor/*, *.lock`).
+/// Empty list matches everything (include) / nothing (exclude).
+#[derive(Clone, Debug, Default)]
+pub struct PathMatcher {
+    set: Option<globset::GlobSet>,
+}
+
+impl PathMatcher {
+    pub fn parse_list(list: &str) -> Self {
+        let mut builder = globset::GlobSetBuilder::new();
+        let mut any = false;
+        for part in list.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let Ok(glob) = globset::GlobBuilder::new(part)
+                .literal_separator(true)
+                .build()
+            else {
+                continue;
+            };
+            builder.add(glob);
+            any = true;
+        }
+        let set = if any { builder.build().ok() } else { None };
+        Self { set }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.set.is_none()
+    }
+
+    pub fn matches(&self, rel: &std::path::Path) -> bool {
+        match &self.set {
+            None => false,
+            Some(set) => set.is_match(rel),
         }
     }
 }
@@ -36,9 +83,19 @@ pub enum SearchQuery {
 }
 
 impl SearchQuery {
+    /// Smartcase: an uppercase char in a text needle auto-enables case
+    /// sensitivity (Lathe `should_use_smartcase_search`).
+    pub fn is_contains_uppercase(s: &str) -> bool {
+        s.chars().any(|c| c.is_uppercase())
+    }
+
     pub fn text(needle: &str, options: SearchOptions) -> Result<Self, String> {
         if needle.is_empty() {
             return Err("empty search".into());
+        }
+        let mut options = options;
+        if !options.case_sensitive && Self::is_contains_uppercase(needle) {
+            options.case_sensitive = true;
         }
         let automaton = AhoCorasickBuilder::new()
             .ascii_case_insensitive(!options.case_sensitive)
@@ -98,6 +155,28 @@ impl SearchQuery {
                 .map(|m| m.start()..m.end())
                 .filter(|m| self.whole_word_ok(hay, m.clone()))
                 .collect(),
+        }
+    }
+
+    /// Replacement text for a hit (Lathe `replacement_for`). Text queries
+    /// substitute literally; regex queries expand `$1`/`${name}` captures.
+    pub fn replacement_for(
+        &self,
+        line: &str,
+        hit: Range<usize>,
+        replacement: &str,
+    ) -> Option<String> {
+        match self {
+            SearchQuery::Text { .. } => Some(replacement.to_string()),
+            SearchQuery::Regex { regex, .. } => {
+                let caps = regex
+                    .captures(line)
+                    .filter(|c| c.get(0).is_some_and(|m| m.range() == hit))
+                    .or_else(|| regex.captures(line.get(hit.clone())?))?;
+                let mut out = String::new();
+                caps.expand(replacement, &mut out);
+                Some(out)
+            }
         }
     }
 }
@@ -182,6 +261,8 @@ pub fn search_project(
     open_buffers: &[(PathBuf, String)],
 ) -> Vec<SearchHit> {
     let opts = query.options();
+    let include = PathMatcher::parse_list(&opts.include_globs);
+    let exclude = PathMatcher::parse_list(&opts.exclude_globs);
     let mut files = Vec::new();
     collect_files(root, opts.include_ignored, &mut files);
 
@@ -194,6 +275,16 @@ pub fn search_project(
     for path in files {
         if hits.len() >= opts.max_results {
             break;
+        }
+        // Include/exclude glob filters apply to the root-relative path.
+        // Non-empty include list restricts; exclude list always removes.
+        if let Ok(rel) = path.strip_prefix(root) {
+            if !include.is_empty() && !include.matches(rel) {
+                continue;
+            }
+            if !exclude.is_empty() && exclude.matches(rel) {
+                continue;
+            }
         }
         // Open-buffer fast path: search live contents, skip disk.
         if let Some(contents) = open.get(path.as_path()) {
@@ -323,6 +414,45 @@ mod tests {
         let hits = search_project(&dir, &q, &[]);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].path.ends_with("z.txt"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn smartcase_uppercase_forces_case() {
+        let q = SearchQuery::text("Hello", SearchOptions::default()).unwrap();
+        assert!(q.options().case_sensitive);
+        assert!(q.find_in_line("say hello now").is_empty());
+        assert_eq!(q.find_in_line("say Hello now"), vec![4..9]);
+        let q2 = SearchQuery::text("hello", SearchOptions::default()).unwrap();
+        assert!(!q2.options().case_sensitive);
+    }
+
+    #[test]
+    fn include_exclude_globs() {
+        let dir = std::env::temp_dir().join("rext_search_globs");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("vendor")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "needle").unwrap();
+        std::fs::write(dir.join("vendor/b.rs"), "needle").unwrap();
+        std::fs::write(dir.join("c.txt"), "needle").unwrap();
+        let opts = SearchOptions {
+            include_globs: "src/**/*.rs".into(),
+            ..Default::default()
+        };
+        let q = SearchQuery::text("needle", opts).unwrap();
+        let hits = search_project(&dir, &q, &[]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].path.ends_with("a.rs"));
+        let opts = SearchOptions {
+            exclude_globs: "vendor/*, *.txt".into(),
+            ..Default::default()
+        };
+        let q = SearchQuery::text("needle", opts).unwrap();
+        let hits = search_project(&dir, &q, &[]);
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].path.ends_with("a.rs"));
+        assert!(PathMatcher::parse_list("").is_empty());
+        assert!(!PathMatcher::parse_list("*.rs").is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

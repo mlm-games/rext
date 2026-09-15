@@ -19,7 +19,7 @@ pub use buffer::{Buffer, BufferId, Point};
 pub use diagnostics::{Diagnostic, DiagnosticEntry, DiagnosticSet, DiagnosticsStore, Severity};
 pub use diff::{BufferDiff, DiffHunk, DiffStore, HunkKind, compute_diff, git_head_version, open_repo};
 pub use lsp::{BufferSnapshot, LspManager, position_to_point, range_to_points};
-pub use search::{SearchHit, SearchOptions, SearchQuery, search_project};
+pub use search::{PathMatcher, SearchHit, SearchOptions, SearchQuery, search_project};
 pub use syntax::{HIGHLIGHT_NAMES, Scope, SyntaxRegistry};
 pub use display_map::{DisplayMap, DisplayPoint, SoftWrap};
 pub use history::{Edit, History};

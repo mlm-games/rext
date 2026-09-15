@@ -46,6 +46,7 @@ lsp-types = "0.94"
 ignore = "0.4"
 notify = "8"
 git2 = "0.20"
+globset = "0.4"
 
 rext-core = { path = "crates/rext-core" }
 rext-ui = { path = "crates/rext-ui" }

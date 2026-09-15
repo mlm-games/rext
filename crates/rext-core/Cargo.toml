@@ -26,3 +26,4 @@ lsp-types.workspace = true
 ignore.workspace = true
 notify.workspace = true
 git2.workspace = true
+globset.workspace = true
