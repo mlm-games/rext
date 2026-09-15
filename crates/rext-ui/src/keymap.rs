@@ -11,6 +11,7 @@ pub struct Action {
 #[derive(Clone, Copy, Debug)]
 pub enum AppAction {
     TogglePalette,
+    ToggleProjectSearch,
     ClosePalette,
     ToggleFind,
     FindNext,
@@ -91,6 +92,13 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
                 });
             }
             Key::Character('f') | Key::Character('F') => {
+                if shift {
+                    return Some(Action {
+                        cmd: Cmd::Save,
+                        extend: false,
+                        app: Some(AppAction::ToggleProjectSearch),
+                    });
+                }
                 return Some(Action {
                     cmd: Cmd::Save,
                     extend: false,

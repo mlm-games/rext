@@ -23,6 +23,7 @@ pub fn CommandPalette(session: SessionRef) -> View {
     }
     let th = theme();
     let q = session.palette_query.get().clone();
+    let search_mode = *session.palette_search_mode.get();
 
     let items = build_items(&session, &q);
 
@@ -92,7 +93,11 @@ pub fn CommandPalette(session: SessionRef) -> View {
                         BasicTextField(
                             tf.clone(),
                             Modifier::new().fill_max_width().height(Dp(36.0)),
-                            "Type a command…",
+                            if search_mode {
+                                "Search project…"
+                            } else {
+                                "Type a command…"
+                            },
                             TextFieldConfig {
                                 on_change: Some(Rc::new(move |s: String| {
                                     s_tf.palette_query.set(s);
@@ -103,8 +108,15 @@ pub fn CommandPalette(session: SessionRef) -> View {
                                         build_items(&s_sub, &s_sub.palette_query.get());
                                     let i = (*s_sub.palette_sel.get())
                                         .min(items.len().saturating_sub(1));
+                                    if *s_sub.palette_search_mode.get() {
+                                        s_sub.push_search_history(
+                                            &s_sub.palette_query.get().clone(),
+                                        );
+                                    }
                                     if let Some(it) = items.into_iter().nth(i) {
-                                        s_sub.record_command(&it.label);
+                                        if !*s_sub.palette_search_mode.get() {
+                                            s_sub.record_command(&it.label);
+                                        }
                                         (it.run)(&s_sub);
                                         s_sub.palette_open.set(false);
                                     }
@@ -157,7 +169,9 @@ fn row(session: SessionRef, item: Item, hi: bool) -> View {
             Color::TRANSPARENT
         })
         .on_click(move || {
-            s.record_command(&label);
+            if !*s.palette_search_mode.get() {
+                s.record_command(&label);
+            }
             run(&s);
             s.palette_open.set(false);
         }))
@@ -179,6 +193,9 @@ fn row(session: SessionRef, item: Item, hi: bool) -> View {
 }
 
 fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
+    if *session.palette_search_mode.get() {
+        return build_search_items(session, q);
+    }
     let mut items: Vec<Item> = vec![
         Item {
             label: "File: Save".into(),
@@ -328,6 +345,52 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
 
 fn humanized(label: &str) -> String {
     label.replace('_', " ").to_lowercase()
+}
+
+/// Ctrl+Shift+F mode: live project hits, grouped by file. Enter jumps to
+/// the match; the query doubles as the search text (session.search_query
+/// mirrors palette_query in this mode).
+fn build_search_items(session: &SessionRef, q: &str) -> Vec<Item> {
+    session.search_query.set(q.to_string());
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let hits = session.run_search();
+    let root = session.ws.borrow().root.clone();
+    let mut items: Vec<Item> = Vec::new();
+    let mut last_path: Option<std::path::PathBuf> = None;
+    for h in hits.into_iter().take(200) {
+        if last_path.as_ref() != Some(&h.path) {
+            let rel = h
+                .path
+                .strip_prefix(&root)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| h.path.display().to_string());
+            let path = h.path.clone();
+            let row = h.row;
+            items.push(Item {
+                label: format!("{rel}"),
+                detail: String::new(),
+                run: Rc::new(move |s| {
+                    s.open_file(&path);
+                    s.jump_to_active(rext_core::Point { row, column: 0 });
+                }),
+            });
+            last_path = Some(h.path.clone());
+        }
+        let path = h.path.clone();
+        let row = h.row;
+        let preview = h.preview.clone();
+        items.push(Item {
+            label: format!("  {}: {}", row + 1, preview),
+            detail: String::new(),
+            run: Rc::new(move |s| {
+                s.open_file(&path);
+                s.jump_to_active(rext_core::Point { row, column: 0 });
+            }),
+        });
+    }
+    items
 }
 
 fn with_recents_first(session: &SessionRef, mut items: Vec<Item>) -> Vec<Item> {

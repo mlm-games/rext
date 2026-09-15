@@ -178,7 +178,35 @@ pub fn EditorSurface(session: SessionRef) -> View {
                 };
                 match act.app {
                     Some(AppAction::TogglePalette) => {
+                        s_key.palette_search_mode.set(false);
                         s_key.palette_open.update(|v| *v = !*v);
+                        true
+                    }
+                    Some(AppAction::ToggleProjectSearch) => {
+                        // Ctrl+Shift+F: palette in project-search mode,
+                        // pre-filled from the primary selection.
+                        let pre = {
+                            let ws = s_key.ws.borrow();
+                            ws.active()
+                                .map(|h| {
+                                    let (a, b) = h.selections.primary().range_offsets(&h.buffer);
+                                    if a != b {
+                                        let t = h.buffer.slice_chars(a, b);
+                                        if !t.contains('\n') && t.chars().count() <= 80 {
+                                            t
+                                        } else {
+                                            String::new()
+                                        }
+                                    } else {
+                                        String::new()
+                                    }
+                                })
+                                .unwrap_or_default()
+                        };
+                        s_key.palette_search_mode.set(true);
+                        s_key.palette_query.set(pre);
+                        s_key.palette_sel.set(0);
+                        s_key.palette_open.set(true);
                         true
                     }
                     Some(AppAction::ClosePalette) => {
