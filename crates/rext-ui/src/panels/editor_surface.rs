@@ -127,6 +127,7 @@ pub fn EditorSurface(session: SessionRef) -> View {
         Modifier::new()
             .fill_max_size()
             .background(chrome.editor_bg)
+            .overflow(repose_core::Overflow::Clip)
             .focusable(true)
             .on_pointer_down(move |ev: PointerEvent| {
                 if !matches!(ev.event, PointerEventKind::Down(PointerButton::Primary)) {
