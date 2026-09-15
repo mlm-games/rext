@@ -1,4 +1,4 @@
-use rext_core::{BufferId, Cmd, DiagnosticsStore, DiffStore, ResolvedTask, SyntaxRegistry, TaskContext, TaskInventory, Workspace};
+use rext_core::{BufferId, BufferSnapshot, Cmd, DiagnosticsStore, DiffStore, LspManager, ResolvedTask, SyntaxRegistry, TaskContext, TaskInventory, Workspace};
 use repose_core::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -26,6 +26,8 @@ pub struct Session {
     pub search_case: Mutable<bool>,
     pub search_word: Mutable<bool>,
     pub syntax: SyntaxRegistry,
+    pub lsp: RefCell<LspManager>,
+    pub lsp_enabled: Mutable<bool>,
     syntax_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, rext_core::Scope)>)>>,
 }
 
@@ -67,11 +69,19 @@ impl Session {
             _ => {}
         }
         let is_save = matches!(cmd, Cmd::Save);
+        let active_before = self.ws.borrow().active_id();
         let changed = self.ws.borrow_mut().exec(cmd, extend);
         if changed {
             self.bump();
+            if let Some(id) = self.ws.borrow().active_id() {
+                let _ = active_before;
+                self.lsp_change(id);
+            }
             if is_save {
                 self.refresh_diffs();
+                if let Some(id) = self.ws.borrow().active_id() {
+                    self.lsp_save(id);
+                }
             }
         }
     }
@@ -161,15 +171,136 @@ impl Session {
         // borrows ws again → panic.
         let result = self.ws.borrow_mut().open_path(path);
         match result {
-            Ok(_) => {
+            Ok(id) => {
                 self.bump();
                 self.refresh_diffs();
+                self.lsp_open(id);
             }
             Err(e) => {
                 self.ws.borrow_mut().status = format!("{e}");
                 self.bump();
             }
         }
+    }
+
+    fn lang_of(&self, path: &Path) -> Option<&'static str> {
+        self.syntax.language_for_path(path)
+    }
+
+    fn server_name_for(&self, language: &str) -> String {
+        match language {
+            "rust" => "rust-analyzer".into(),
+            other => format!("lsp:{other}"),
+        }
+    }
+
+    pub fn set_lsp_enabled(&self, on: bool) {
+        self.lsp_enabled.set(on);
+        self.ws.borrow_mut().status = if on {
+            "lsp: enabled (rust-analyzer)".into()
+        } else {
+            "lsp: disabled".into()
+        };
+        self.bump();
+    }
+
+    pub fn lsp_open(&self, id: BufferId) {
+        if !*self.lsp_enabled.get() {
+            return;
+        }
+        let (root, lang) = {
+            let ws = self.ws.borrow();
+            let Some(h) = ws.buffers.get(&id) else { return };
+            let Some(p) = h.buffer.path() else { return };
+            let Some(lang) = self.lang_of(p) else { return };
+            (ws.root.clone(), lang)
+        };
+        let ws = self.ws.borrow();
+        let Some(h) = ws.buffers.get(&id) else { return };
+        let res = self.lsp.borrow_mut().did_open(id, &h.buffer, lang, &root);
+        drop(ws);
+        match res {
+            Ok(()) => self.bump(),
+            Err(e) => {
+                self.ws.borrow_mut().status = format!("lsp: {e}");
+                self.bump();
+            }
+        }
+    }
+
+    pub fn lsp_change(&self, id: BufferId) {
+        if !*self.lsp_enabled.get() {
+            return;
+        }
+        let lang = {
+            let ws = self.ws.borrow();
+            let Some(h) = ws.buffers.get(&id) else { return };
+            let Some(p) = h.buffer.path() else { return };
+            match self.lang_of(p) {
+                Some(l) => l,
+                None => return,
+            }
+        };
+        let ws = self.ws.borrow();
+        let Some(h) = ws.buffers.get(&id) else { return };
+        self.lsp.borrow_mut().did_change(id, &h.buffer, lang);
+    }
+
+    pub fn lsp_save(&self, id: BufferId) {
+        if !*self.lsp_enabled.get() {
+            return;
+        }
+        let lang = {
+            let ws = self.ws.borrow();
+            let Some(h) = ws.buffers.get(&id) else { return };
+            let Some(p) = h.buffer.path() else { return };
+            match self.lang_of(p) {
+                Some(l) => l,
+                None => return,
+            }
+        };
+        let ws = self.ws.borrow();
+        let Some(h) = ws.buffers.get(&id) else { return };
+        self.lsp.borrow().did_save(&h.buffer, lang);
+    }
+
+    /// Drain server-pushed diagnostics into the store. Called every frame
+    /// from the Problems panel (same slot as refresh_lints). No-op unless
+    /// the user opted in via `LSP: Enable` — servers never spawn otherwise.
+    pub fn poll_lsp(&self) {
+        if !*self.lsp_enabled.get() {
+            return;
+        }
+        let root = self.ws.borrow().root.clone();
+        let unopened: Vec<(BufferId, &'static str)> = {
+            let ws = self.ws.borrow();
+            let lsp = self.lsp.borrow();
+            ws.buffers
+                .iter()
+                .filter_map(|(id, h)| {
+                    let p = h.buffer.path()?;
+                    let lang = self.lang_of(p)?;
+                    if lsp.is_open(p) { None } else { Some((*id, lang)) }
+                })
+                .collect()
+        };
+        for (id, lang) in unopened {
+            let ws = self.ws.borrow();
+            let Some(h) = ws.buffers.get(&id) else { continue };
+            let _ = self.lsp.borrow_mut().did_open(id, &h.buffer, lang, &root);
+        }
+        let lookup: std::collections::HashMap<BufferId, BufferSnapshot> = {
+            let ws = self.ws.borrow();
+            ws.buffers
+                .iter()
+                .filter_map(|(id, h)| {
+                    let p = h.buffer.path()?;
+                    let lang = self.lang_of(p)?;
+                    Some((*id, BufferSnapshot::of(*id, &h.buffer, &self.server_name_for(lang))))
+                })
+                .collect()
+        };
+        self.lsp.borrow().apply_pending(&mut self.diagnostics.borrow_mut(), &lookup);
     }
 
     pub fn add_cursor(&self, point: rext_core::Point) {
@@ -363,6 +494,8 @@ pub fn use_session() -> SessionRef {
             search_case: Mutable::new(false),
             search_word: Mutable::new(false),
             syntax: SyntaxRegistry::new(),
+            lsp: RefCell::new(LspManager::new()),
+            lsp_enabled: Mutable::new(false),
             syntax_cache: RefCell::new(HashMap::new()),
             ws: RefCell::new(Workspace::new(root, initial)),
         }

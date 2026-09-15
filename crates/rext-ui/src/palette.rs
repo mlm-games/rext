@@ -252,6 +252,16 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
                 s.bump();
             }),
         },
+        Item {
+            label: "LSP: Enable".into(),
+            detail: "rust-analyzer via stdio".into(),
+            run: Rc::new(|s| s.set_lsp_enabled(true)),
+        },
+        Item {
+            label: "LSP: Disable".into(),
+            detail: String::new(),
+            run: Rc::new(|s| s.set_lsp_enabled(false)),
+        },
     ];
 
     {

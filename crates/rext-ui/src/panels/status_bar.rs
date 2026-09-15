@@ -66,8 +66,17 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
             } else {
                 th.surface_container
             }),
-        Text("UTF-8".to_string())
-            .size(Sp(11.0))
-            .color(th.on_surface_variant),
+        Text(if *session.lsp_enabled.get() {
+            "UTF-8 · LSP"
+        } else {
+            "UTF-8"
+        }
+        .to_string())
+        .size(Sp(11.0))
+        .color(if *session.lsp_enabled.get() {
+            th.primary
+        } else {
+            th.on_surface_variant
+        }),
     ))
 }

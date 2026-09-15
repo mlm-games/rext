@@ -17,6 +17,12 @@ material_symbols! {
 pub fn ProblemsPanel(session: SessionRef) -> View {
     let th = theme();
     session.refresh_lints();
+    session.poll_lsp();
+    let lsp_tag = if *session.lsp_enabled.get() {
+        "buffer lints · rust-analyzer live"
+    } else {
+        "buffer lints · LSP off (Ctrl+P → LSP: Enable)"
+    };
     let items = session.problem_items();
     let (errors, warnings) = session.problem_counts();
 
@@ -31,7 +37,7 @@ pub fn ProblemsPanel(session: SessionRef) -> View {
             .size(Sp(10.5))
             .color(th.on_surface_variant),
         Spacer(),
-        Text("buffer lints · LSP next".to_string())
+        Text(lsp_tag.to_string())
             .size(Sp(10.5))
             .color(th.on_surface_variant),
     ));
