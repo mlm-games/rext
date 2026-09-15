@@ -90,42 +90,49 @@ pub fn CommandPalette(session: SessionRef) -> View {
                             }
                         }))
                     .child(
-                        BasicTextField(
-                            tf.clone(),
-                            Modifier::new().fill_max_width().height(Dp(36.0)),
-                            if search_mode {
-                                "Search project…"
-                            } else {
-                                "Type a command…"
-                            },
-                            TextFieldConfig {
-                                on_change: Some(Rc::new(move |s: String| {
-                                    s_tf.palette_query.set(s);
-                                    s_tf.palette_sel.set(0);
-                                })),
-                                on_submit: Some(Rc::new(move |_: String| {
-                                    let items =
-                                        build_items(&s_sub, &s_sub.palette_query.get());
-                                    let i = (*s_sub.palette_sel.get())
-                                        .min(items.len().saturating_sub(1));
-                                    if *s_sub.palette_search_mode.get() {
-                                        s_sub.push_search_history(
-                                            &s_sub.palette_query.get().clone(),
-                                        );
-                                    }
-                                    if let Some(it) = items.into_iter().nth(i) {
-                                        if !*s_sub.palette_search_mode.get() {
-                                            s_sub.record_command(&it.label);
+                        Row(Modifier::new()
+                            .fill_max_width()
+                            .gap(Dp(6.0))
+                            .align_items(AlignItems::CENTER))
+                        .child((
+                            BasicTextField(
+                                tf.clone(),
+                                Modifier::new().flex_grow(1.0).height(Dp(36.0)),
+                                if search_mode {
+                                    "Search project…"
+                                } else {
+                                    "Type a command…"
+                                },
+                                TextFieldConfig {
+                                    on_change: Some(Rc::new(move |s: String| {
+                                        s_tf.palette_query.set(s);
+                                        s_tf.palette_sel.set(0);
+                                    })),
+                                    on_submit: Some(Rc::new(move |_: String| {
+                                        let items =
+                                            build_items(&s_sub, &s_sub.palette_query.get());
+                                        let i = (*s_sub.palette_sel.get())
+                                            .min(items.len().saturating_sub(1));
+                                        if *s_sub.palette_search_mode.get() {
+                                            s_sub.push_search_history(
+                                                &s_sub.palette_query.get().clone(),
+                                            );
                                         }
-                                        (it.run)(&s_sub);
-                                        s_sub.palette_open.set(false);
-                                    }
-                                })),
-                                line_limits:
-                                    repose_core::TextFieldLineLimits::SingleLine,
-                                ..Default::default()
-                            },
-                        ),
+                                        if let Some(it) = items.into_iter().nth(i) {
+                                            if !*s_sub.palette_search_mode.get() {
+                                                s_sub.record_command(&it.label);
+                                            }
+                                            (it.run)(&s_sub);
+                                            s_sub.palette_open.set(false);
+                                        }
+                                    })),
+                                    line_limits:
+                                        repose_core::TextFieldLineLimits::SingleLine,
+                                    ..Default::default()
+                                },
+                            ),
+                            search_mode_toggles(session.clone()),
+                        )),
                     ),
                     Box(Modifier::new()
                         .fill_max_width()
@@ -345,6 +352,56 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
 
 fn humanized(label: &str) -> String {
     label.replace('_', " ").to_lowercase()
+}
+
+/// Lathe query-row option toggles (CaseSensitive / WholeWord / Regex icon
+/// buttons trailing the field). Shared session flags with the find bar.
+fn search_mode_toggles(session: SessionRef) -> View {
+    if !*session.palette_search_mode.get() {
+        return Box(Modifier::new());
+    }
+    let th = theme();
+    let mk = |s: SessionRef, label: &'static str, on: bool| {
+        let kind = label.to_string();
+        Box(Modifier::new()
+            .padding(Dp(6.0))
+            .clip_rounded(Dp(4.0))
+            .background(if on {
+                th.secondary_container
+            } else {
+                Color::TRANSPARENT
+            })
+            .border(Dp(1.0), th.outline_variant, Dp(4.0))
+            .on_click(move || {
+                match kind.as_str() {
+                    "Aa" => s.search_case.update(|v| *v = !*v),
+                    ".*" => s.search_regex.update(|v| *v = !*v),
+                    _ => s.search_word.update(|v| *v = !*v),
+                }
+            }))
+        .child(
+            Text(label.to_string())
+                .size(Sp(11.0))
+                .color(if on { th.on_surface } else { th.on_surface_variant }),
+        )
+    };
+    Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+        mk(
+            session.clone(),
+            "Aa",
+            *session.search_case.get(),
+        ),
+        mk(
+            session.clone(),
+            "W",
+            *session.search_word.get(),
+        ),
+        mk(
+            session.clone(),
+            ".*",
+            *session.search_regex.get(),
+        ),
+    ))
 }
 
 /// Ctrl+Shift+F mode: live project hits, grouped by file. Enter jumps to
