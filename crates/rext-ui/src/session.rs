@@ -581,14 +581,16 @@ impl Session {
     }
 
     pub fn refresh_diffs(&self) {
+        use rext_core::{git_head_version, open_repo};
         let ws = self.ws.borrow();
         let root = ws.root.clone();
+        let repo = open_repo(&root);
         let mut diffs = self.diffs.borrow_mut();
         for (id, handle) in ws.buffers.iter() {
-            let base = handle
-                .buffer
-                .path()
-                .and_then(|p| git_head_version(&root, p));
+            let base = match (&repo, handle.buffer.path()) {
+                (Some(r), Some(p)) => git_head_version(r, &root, p),
+                _ => None,
+            };
             diffs.update(*id, base, &handle.buffer);
         }
     }
@@ -728,17 +730,4 @@ impl Session {
             self.jump_to(id, point);
         }
     }
-}
-
-pub fn git_head_version(root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    let out = std::process::Command::new("git")
-        .args(["show", &format!("HEAD:{}", rel.display())])
-        .current_dir(root)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    String::from_utf8(out.stdout).ok()
 }

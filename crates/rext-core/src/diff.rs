@@ -1,6 +1,7 @@
 use crate::buffer::{Buffer, BufferId};
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HunkKind {
@@ -149,6 +150,22 @@ impl DiffStore {
     }
 }
 
+/// HEAD version of a worktree file via libgit2. `repo` should be opened
+/// on the worktree root (cached per refresh cycle by the caller).
+pub fn git_head_version(repo: &git2::Repository, root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let head = repo.head().ok()?;
+    let commit = head.peel_to_commit().ok()?;
+    let tree = commit.tree().ok()?;
+    let entry = tree.get_path(rel).ok()?;
+    let blob = entry.to_object(repo).ok()?.peel_to_blob().ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+pub fn open_repo(root: &Path) -> Option<git2::Repository> {
+    git2::Repository::open(root).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +217,33 @@ mod tests {
         let d = compute_diff("a\nb\nc\n", &buf);
         let (added, removed) = d.changed_row_counts();
         assert_eq!((added, removed), (2, 1));
+    }
+
+    #[test]
+    fn git2_head_roundtrip() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("rext-git2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .output()
+        };
+        git(&["init"]).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        git(&["add", "."]).unwrap();
+        git(&["commit", "-m", "x"]).unwrap();
+        let repo = open_repo(&dir).expect("open repo");
+        let base = git_head_version(&repo, &dir, &dir.join("a.txt")).expect("head text");
+        assert_eq!(base, "one\ntwo\n");
+        assert!(git_head_version(&repo, &dir, &dir.join("missing.txt")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
