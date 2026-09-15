@@ -290,6 +290,10 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
     // App-drag in progress (press forwarded to pty): moves keep forwarding.
     let app_drag: Rc<std::cell::Cell<bool>> =
         remember_with_key("rext:term_appdrag", || std::cell::Cell::new(false));
+    // Last pointer position (canvas px) for wheel events, which carry no
+    // position of their own.
+    let last_pos: Rc<std::cell::Cell<(f32, f32)>> =
+        remember_with_key("rext:term_lastpos", || std::cell::Cell::new((0.0, 0.0)));
 
     // Viewport cell hit-test shared by down/move (plain paint row/col;
     // paint maps row_idx directly, so no scroll offset here).
@@ -311,14 +315,38 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                 let sel = selecting.clone();
                 let drag = app_drag.clone();
                 move |ev: PointerEvent| {
-                    if !matches!(ev.event, PointerEventKind::Down(PointerButton::Primary)) {
-                        return;
-                    }
+                    let btn = match ev.event {
+                        PointerEventKind::Down(PointerButton::Primary) => 0u8,
+                        PointerEventKind::Down(PointerButton::Secondary) => 2u8,
+                        PointerEventKind::Down(PointerButton::Tertiary) => 1u8,
+                        _ => return,
+                    };
                     let (row, col) = hit(ev.position.x, ev.position.y);
                     // App mouse reporting (opencode et al.): forward unless
-                    // Shift forces a local selection (xterm convention).
-                    if mouse_forward(&tabs_down, ai, row, col, true, false, ev.modifiers.shift) {
-                        drag.set(true);
+                    // Shift forces a local selection (xterm convention,
+                    // left button only).
+                    if btn == 0 && ev.modifiers.shift {
+                        // Shift+left: extend local selection, never forward.
+                    } else if mouse_forward(&tabs_down, ai, row, col, btn, false, false) {
+                        if btn == 0 {
+                            drag.set(true);
+                        }
+                        ev.consume();
+                        return;
+                    }
+                    if btn != 0 {
+                        return;
+                    }
+                    if ev.modifiers.shift {
+                        // Shift+left with reporting on but forward declined
+                        // (or reporting off): extend local selection.
+                        if let Some(t) = tabs_down.borrow().get(ai) {
+                            if let Ok(mut g) = t.grid.lock() {
+                                g.select_to(row, col);
+                            }
+                        }
+                        sel.set(true);
+                        ev.consume();
                         return;
                     }
                     drag.set(false);
@@ -338,12 +366,14 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                 let hit = hit_cell.clone();
                 let sel = selecting.clone();
                 let drag = app_drag.clone();
+                let pos = last_pos.clone();
                 move |ev: PointerEvent| {
+                    pos.set((ev.position.x, ev.position.y));
                     let (row, col) = hit(ev.position.x, ev.position.y);
                     // App drag in progress (press was forwarded): moves keep
                     // forwarding (button-held only — hover never reports).
                     if drag.get()
-                        && mouse_forward(&tabs_move, ai, row, col, false, false, ev.modifiers.shift)
+                        && mouse_forward(&tabs_move, ai, row, col, 32, false, ev.modifiers.shift)
                     {
                         return;
                     }
@@ -370,19 +400,34 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                         .floor()
                         .max(0.0) as usize;
                     let row = (ev.position.y / LINE_H).floor().max(0.0) as usize;
-                    mouse_forward(&tabs_up, ai, row, col, false, true, false);
+                    mouse_forward(&tabs_up, ai, row, col, 3, true, false);
                 }
             })
-            .on_scroll(move |delta: Vec2| {
-                if let Some(t) = tabs_scroll.borrow_mut().get_mut(ai) {
-                    t.scroll = (t.scroll + delta.y).max(0.0);
-                    // Selection coords are painted-row based; scrolling
-                    // re-maps the window, so drop it (matches keypress).
-                    if let Ok(mut g) = t.grid.lock() {
-                        g.clear_selection();
+            .on_scroll({
+                let pos = last_pos.clone();
+                move |delta: Vec2| {
+                    // Mouse-reporting apps: wheel goes to the pty as button
+                    // 64/65 (no release follows). Otherwise local scrollback.
+                    if delta.y != 0.0 {
+                        let (px, py) = pos.get();
+                        let adv = cell_advance();
+                        let col = ((px - TEXT_PAD) / adv).floor().max(0.0) as usize;
+                        let row = (py / LINE_H).floor().max(0.0) as usize;
+                        let btn = if delta.y < 0.0 { 64u8 } else { 65u8 };
+                        if mouse_forward(&tabs_scroll, ai, row, col, btn, false, false) {
+                            return Vec2::ZERO;
+                        }
                     }
+                    if let Some(t) = tabs_scroll.borrow_mut().get_mut(ai) {
+                        t.scroll = (t.scroll + delta.y).max(0.0);
+                        // Selection coords are painted-row based; scrolling
+                        // re-maps the window, so drop it (matches keypress).
+                        if let Ok(mut g) = t.grid.lock() {
+                            g.clear_selection();
+                        }
+                    }
+                    Vec2::ZERO
                 }
-                Vec2::ZERO
             })
             .on_key_event(move |ev: KeyEvent| {
                 use repose_core::input::{Key, KeyEventType};
@@ -654,13 +699,14 @@ fn has_selection(tabs: &Rc<RefCell<Vec<TermTab>>>, ai: usize) -> bool {
 /// Forward a mouse event to the pty when the app requested mouse reporting
 /// (xterm: drags belong to the app unless Shift is held). Returns true if
 /// forwarded (caller skips local selection). SGR 1006 encoding when the app
-/// negotiated it, legacy X10 otherwise.
+/// negotiated it, legacy X10 otherwise. `btn`: 0/1/2 left/middle/right,
+/// 64/65 wheel up/down (press-like, no release follows).
 fn mouse_forward(
     tabs: &Rc<RefCell<Vec<TermTab>>>,
     ai: usize,
     row: usize,
     col: usize,
-    press: bool,
+    btn: u8,
     release: bool,
     shift_held: bool,
 ) -> bool {
@@ -681,21 +727,14 @@ fn mouse_forward(
     };
     let (x, y) = (col + 1, row + 1);
     if sgr {
-        // SGR 1006: `<Cb;Cx;CyM` (press/drag, Cb|=64 while dragging),
-        // `<3;Cx;Cym` (release).
-        let (cb, end) = if release {
-            (3, 'm')
-        } else if press {
-            (0, 'M')
-        } else {
-            (64, 'M')
-        };
+        // SGR 1006: `<Cb;Cx;CyM` (press/drag), `<3;Cx;Cym` (release).
+        let (cb, end) = if release { (3, 'm') } else { (btn, 'M') };
         s.write_input(format!("\x1b[<{cb};{x};{y}{end}").as_bytes());
     } else {
-        let cb = if release { 3 } else { 0 } + 32;
+        let cb = if release { 3 } else { btn } + 32;
         let x = x.min(255 - 32) as u8 + 32;
         let y = y.min(255 - 32) as u8 + 32;
-        s.write_input(&[0x1b, b'[', b'M', cb as u8, x, y]);
+        s.write_input(&[0x1b, b'[', b'M', cb, x, y]);
     }
     true
 }
