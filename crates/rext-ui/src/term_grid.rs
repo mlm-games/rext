@@ -383,17 +383,6 @@ impl TermGrid {
     /// or scroll clears it; resize clears it too.
     pub fn select_to(&mut self, row: usize, col: usize) {
         let max_row = self.visible().len().saturating_sub(1);
-        if std::env::var("REXT_PTR_LOG").is_ok() {
-            eprintln!(
-                "select_to in=({},{}) grid_rows={} vislen={} cursor={:?} sel={:?}",
-                row,
-                col,
-                self.rows,
-                self.visible().len(),
-                self.cursor,
-                self.selection
-            );
-        }
         let row = row.min(max_row);
         let col = col.min(self.cols.saturating_sub(1));
         match self.selection {

@@ -780,7 +780,6 @@ fn paint_term(
     let mut row_idx = 0;
     for line in visible.iter().skip(start).take(rows) {
         let y = row_idx as f32 * LINE_H;
-        row_idx += 1;
         let mut ci = 0;
         let end = cols.min(line.len());
         while ci < end {
@@ -837,7 +836,8 @@ fn paint_term(
                 cj += 1;
             }
             // Selected cells paint reversed (standard terminal selection).
-            let (fg0, bg0, fg_raw0, bg_raw0) = if g.is_selected(row_idx, ci) {
+            let sel_now = g.is_selected(row_idx, ci);
+            let (fg0, bg0, fg_raw0, bg_raw0) = if sel_now {
                 let (mut a, mut b, mut ra, mut rb) = (fg0, bg0, fg_raw0, bg_raw0);
                 std::mem::swap(&mut a, &mut b);
                 std::mem::swap(&mut ra, &mut rb);
@@ -915,6 +915,7 @@ fn paint_term(
             }
             ci = cj.max(ci + cells);
         }
+        row_idx += 1;
     }
 
     if scroll_lines == 0 && g.cursor_visible {
@@ -936,4 +937,64 @@ fn paint_term(
     }
 
     let _ = (w, h);
+}
+
+#[cfg(test)]
+mod align_tests {
+    use super::*;
+    use crate::term_grid::new_shared_grid;
+    use crate::term_vte::GridPerform;
+
+    #[test]
+    fn selection_highlight_matches_hit_row() {
+        // Fill grid with identifiable rows, select row 7 via the same math
+        // as hit_cell, paint via paint_term, assert the reverse-video rect
+        // lands on painted row 7 (y = 7 * LINE_H).
+        let grid = new_shared_grid(40, 17);
+        {
+            let mut p = GridPerform::new(grid.clone());
+            let mut bytes = Vec::new();
+            for i in 0..17 {
+                bytes.extend_from_slice(format!("row{i:02}\n").as_bytes());
+            }
+            p.feed(&bytes);
+        }
+        // Simulate pointer at canvas y for painted row 7 middle.
+        let y = 7.0 * LINE_H + 3.0;
+        let row = (y / LINE_H).floor().max(0.0) as usize;
+        assert_eq!(row, 7);
+        {
+            let mut g = grid.lock().unwrap();
+            g.select_to(row, 2);
+            g.select_to(row, 8);
+        }
+        let tabs: Rc<RefCell<Vec<TermTab>>> = Rc::new(RefCell::new(vec![TermTab {
+            session: None,
+            grid: grid.clone(),
+            scroll: 0.0,
+            title: String::new(),
+            dead: true,
+        }]));
+        let adv = cell_advance();
+        let mut scope = DrawScope {
+            commands: Vec::new(),
+            size: repose_core::Size {
+                width: 40.0 * adv,
+                height: 17.0 * LINE_H,
+            },
+        };
+        paint_term(&mut scope, &grid, tabs, 0, 40.0 * adv, 17.0 * LINE_H, 40, 17);
+        let mut sel_rows = std::collections::HashSet::new();
+        for cmd in &scope.commands {
+            if let repose_canvas::DrawCommand::Rect { rect, .. } = cmd {
+                if rect.h == LINE_H && rect.w > adv {
+                    sel_rows.insert((rect.y / LINE_H).round() as usize);
+                }
+            }
+        }
+        assert!(
+            sel_rows.contains(&7),
+            "highlight must land on hit row 7, got {sel_rows:?}"
+        );
+    }
 }
