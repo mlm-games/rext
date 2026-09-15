@@ -19,9 +19,13 @@ pub struct CellAttr {
     pub fg: u32,
     pub bg: u32,
     pub bold: bool,
+    pub faint: bool,
+    pub italic: bool,
     pub underline: bool,
-    /// 0 = default fg, else 0..16 ANSI palette index, 0x100+ = 256-color, etc.
+    pub reverse: bool,
+    /// 0 = default fg, 1 = 16-color palette index, 2 = direct RGB.
     pub fg_kind: u8,
+    /// 0 = default bg, 1 = 16-color palette index, 2 = direct RGB.
     pub bg_kind: u8,
 }
 
@@ -70,6 +74,24 @@ pub const PALETTE: [u32; 16] = [
 
 pub const DEFAULT_FG: u32 = 0xABB2BF;
 pub const DEFAULT_BG: u32 = 0x1E2127;
+
+/// xterm 256-color expansion for palette indices 16..=255.
+pub fn ansi256(idx: u32) -> u32 {
+    let idx = idx & 0xFF;
+    if idx < 16 {
+        return PALETTE[idx as usize];
+    }
+    if idx < 232 {
+        let n = idx - 16;
+        let r = n / 36;
+        let g = (n % 36) / 6;
+        let b = n % 6;
+        let v = |c: u32| if c == 0 { 0 } else { 55 + 40 * c };
+        return (v(r) << 16) | (v(g) << 8) | v(b);
+    }
+    let g = 8 + 10 * (idx - 232);
+    (g << 16) | (g << 8) | g
+}
 
 /// A scrollback + viewport grid. Parser writes here; renderer reads.
 /// All mutation happens under one lock shared with the pty reader thread.
@@ -337,8 +359,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn put_and_newline() {
-        let mut g = TermGrid::new(10, 4);
+    fn ansi256_expansion() {
+        assert_eq!(ansi256(0), PALETTE[0]);
+        assert_eq!(ansi256(9), PALETTE[9]);
+        assert_eq!(ansi256(16), 0x000000);
+        assert_eq!(ansi256(231), 0xFFFFFF);
+        assert_eq!(ansi256(232), 0x080808);
+        assert_eq!(ansi256(255), 0xEEEEEE);
+        assert_eq!(ansi256(196), 0xFF0000);
+    }
+
+    #[test]
+    fn put_and_newline() {        let mut g = TermGrid::new(10, 4);
         for c in "hi".chars() {
             g.put(c);
         }

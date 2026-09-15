@@ -205,15 +205,54 @@ impl vte::Perform for GridPerform {
                     match code {
                         0 => attr = CellAttr::plain(),
                         1 => attr.bold = true,
+                        2 => attr.faint = true,
+                        3 => attr.italic = true,
                         4 => attr.underline = true,
-                        22 => attr.bold = false,
+                        7 => attr.reverse = true,
+                        22 => {
+                            attr.bold = false;
+                            attr.faint = false;
+                        }
+                        23 => attr.italic = false,
                         24 => attr.underline = false,
+                        27 => attr.reverse = false,
                         30..=37 => sgr_color(&mut attr, code - 30, false, true),
+                        38 => {
+                            // 38;5;n (256-color) or 38;2;r;g;b (RGB)
+                            if p.get(i + 1).copied().unwrap_or(0) == 5 {
+                                let n = p.get(i + 2).copied().unwrap_or(0);
+                                attr.fg_kind = 1;
+                                attr.fg = n as u32;
+                                i += 2;
+                            } else if p.get(i + 1).copied().unwrap_or(0) == 2 {
+                                let r = p.get(i + 2).copied().unwrap_or(0);
+                                let gg = p.get(i + 3).copied().unwrap_or(0);
+                                let b = p.get(i + 4).copied().unwrap_or(0);
+                                attr.fg_kind = 2;
+                                attr.fg = ((r as u32) << 16) | ((gg as u32) << 8) | b as u32;
+                                i += 4;
+                            }
+                        }
                         39 => {
                             attr.fg_kind = 0;
                             attr.fg = 0;
                         }
                         40..=47 => sgr_color(&mut attr, code - 40, false, false),
+                        48 => {
+                            if p.get(i + 1).copied().unwrap_or(0) == 5 {
+                                let n = p.get(i + 2).copied().unwrap_or(0);
+                                attr.bg_kind = 1;
+                                attr.bg = n as u32;
+                                i += 2;
+                            } else if p.get(i + 1).copied().unwrap_or(0) == 2 {
+                                let r = p.get(i + 2).copied().unwrap_or(0);
+                                let gg = p.get(i + 3).copied().unwrap_or(0);
+                                let b = p.get(i + 4).copied().unwrap_or(0);
+                                attr.bg_kind = 2;
+                                attr.bg = ((r as u32) << 16) | ((gg as u32) << 8) | b as u32;
+                                i += 4;
+                            }
+                        }
                         49 => {
                             attr.bg_kind = 0;
                             attr.bg = 0;
@@ -260,4 +299,48 @@ impl vte::Perform for GridPerform {
     }
 
     fn esc_dispatch(&mut self, _intermediates: &[u8], _ignore: bool, _byte: u8) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::term_grid::new_shared_grid;
+
+    fn perform_with(bytes: &[u8]) -> SharedGrid {
+        let grid = new_shared_grid(40, 10);
+        let mut p = GridPerform::new(grid.clone());
+        p.feed(bytes);
+        grid
+    }
+
+    #[test]
+    fn sgr_faint_reverse_italic() {
+        let grid = perform_with(b"\x1b[2;3;7mx");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert!(v[0][0].attr.faint);
+        assert!(v[0][0].attr.italic);
+        assert!(v[0][0].attr.reverse);
+        assert_eq!(v[0][0].ch, 'x');
+    }
+
+    #[test]
+    fn sgr_truecolor_fg_bg() {
+        let grid = perform_with(b"\x1b[38;2;255;0;0;48;2;0;0;255mx");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert_eq!(v[0][0].attr.fg_kind, 2);
+        assert_eq!(v[0][0].attr.fg, 0xFF0000);
+        assert_eq!(v[0][0].attr.bg_kind, 2);
+        assert_eq!(v[0][0].attr.bg, 0x0000FF);
+    }
+
+    #[test]
+    fn sgr_256color() {
+        let grid = perform_with(b"\x1b[38;5;196mx");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert_eq!(v[0][0].attr.fg_kind, 1);
+        assert_eq!(v[0][0].attr.fg, 196);
+    }
 }

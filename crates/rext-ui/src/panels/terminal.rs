@@ -11,7 +11,7 @@ use repose_ui::*;
 use crate::chrome::{layout::*, zed_chrome};
 use crate::metrics_cache::CODE_FAMILY;
 use crate::session::SessionRef;
-use crate::term_grid::{DEFAULT_BG, DEFAULT_FG, PALETTE, SharedGrid, new_shared_grid};
+use crate::term_grid::{DEFAULT_BG, DEFAULT_FG, PALETTE, SharedGrid, ansi256, new_shared_grid};
 use crate::term_pty::PtySession;
 use rext_core::ResolvedTask;
 
@@ -49,6 +49,12 @@ fn hex_color(hex: u32) -> Color {
         ((hex >> 8) & 0xFF) as u8,
         (hex & 0xFF) as u8,
     )
+}
+
+/// SGR faint (SGR 2): dim toward the terminal background.
+fn dim_color(c: Color) -> Color {
+    let bg = hex_color(DEFAULT_BG);
+    c.composite_over(bg).composite_over(bg)
 }
 
 struct TermTab {
@@ -297,45 +303,134 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                     .get(ai)
                     .and_then(|tab| tab.session.as_ref().map(|_| ()))
                     .is_some();
+                if !session_alive {
+                    return false;
+                }
                 let m = ev.modifiers;
+                // xterm modifyOtherKeys-style modifier code: shift=2,
+                // alt=3, shift+alt=4, ctrl=5, shift+ctrl=6, alt+ctrl=7,
+                // shift+alt+ctrl=8.
+                let mod_code = |m: &repose_core::input::Modifiers| {
+                    1 + (if m.shift { 1 } else { 0 })
+                        + (if m.alt { 2 } else { 0 })
+                        + (if m.ctrl || m.command { 4 } else { 0 })
+                };
+                let mc = mod_code(&m);
                 let bytes: Vec<u8> = match ev.key {
-                    Key::Enter => b"\r".to_vec(),
-                    Key::Backspace => b"\x7f".to_vec(),
-                    Key::Tab => b"\t".to_vec(),
-                    Key::Escape => b"\x1b".to_vec(),
-                    Key::ArrowUp => {
+                    Key::Enter => {
                         if m.alt {
-                            return false;
+                            b"\x1b\r".to_vec()
+                        } else {
+                            b"\r".to_vec()
                         }
-                        b"\x1b[A".to_vec()
+                    }
+                    Key::Backspace => {
+                        if m.ctrl || m.command {
+                            b"\x17".to_vec()
+                        } else if m.alt {
+                            b"\x1b\x7f".to_vec()
+                        } else {
+                            b"\x7f".to_vec()
+                        }
+                    }
+                    Key::Tab => {
+                        if m.shift {
+                            b"\x1b[Z".to_vec()
+                        } else {
+                            b"\t".to_vec()
+                        }
+                    }
+                    Key::Escape => {
+                        if m.alt {
+                            b"\x1b\x1b".to_vec()
+                        } else {
+                            b"\x1b".to_vec()
+                        }
+                    }
+                    Key::ArrowUp => {
+                        if mc == 1 {
+                            b"\x1b[A".to_vec()
+                        } else {
+                            format!("\x1b[1;{mc}A").into_bytes()
+                        }
                     }
                     Key::ArrowDown => {
-                        if m.alt {
-                            return false;
+                        if mc == 1 {
+                            b"\x1b[B".to_vec()
+                        } else {
+                            format!("\x1b[1;{mc}B").into_bytes()
                         }
-                        b"\x1b[B".to_vec()
                     }
-                    Key::ArrowRight => b"\x1b[C".to_vec(),
-                    Key::ArrowLeft => b"\x1b[D".to_vec(),
-                    Key::Home => b"\x1b[H".to_vec(),
-                    Key::End => b"\x1b[F".to_vec(),
-                    Key::PageUp => b"\x1b[5~".to_vec(),
-                    Key::PageDown => b"\x1b[6~".to_vec(),
-                    Key::Delete => b"\x1b[3~".to_vec(),
-                    Key::Insert => b"\x1b[2~".to_vec(),
+                    Key::ArrowRight => {
+                        if mc == 1 {
+                            b"\x1b[C".to_vec()
+                        } else {
+                            format!("\x1b[1;{mc}C").into_bytes()
+                        }
+                    }
+                    Key::ArrowLeft => {
+                        if mc == 1 {
+                            b"\x1b[D".to_vec()
+                        } else {
+                            format!("\x1b[1;{mc}D").into_bytes()
+                        }
+                    }
+                    Key::Home => {
+                        if mc == 1 {
+                            b"\x1b[H".to_vec()
+                        } else {
+                            format!("\x1b[1;{mc}H").into_bytes()
+                        }
+                    }
+                    Key::End => {
+                        if mc == 1 {
+                            b"\x1b[F".to_vec()
+                        } else {
+                            format!("\x1b[1;{mc}F").into_bytes()
+                        }
+                    }
+                    Key::PageUp => {
+                        if mc == 1 {
+                            b"\x1b[5~".to_vec()
+                        } else {
+                            format!("\x1b[5;{mc}~").into_bytes()
+                        }
+                    }
+                    Key::PageDown => {
+                        if mc == 1 {
+                            b"\x1b[6~".to_vec()
+                        } else {
+                            format!("\x1b[6;{mc}~").into_bytes()
+                        }
+                    }
+                    Key::Delete => {
+                        if mc == 1 {
+                            b"\x1b[3~".to_vec()
+                        } else {
+                            format!("\x1b[3;{mc}~").into_bytes()
+                        }
+                    }
+                    Key::Insert => {
+                        if mc == 1 {
+                            b"\x1b[2~".to_vec()
+                        } else {
+                            format!("\x1b[2;{mc}~").into_bytes()
+                        }
+                    }
                     Key::Character(c) => {
-                        if m.command || m.ctrl {
-                            match c {
-                                'c' | 'C' => b"\x03".to_vec(),
-                                'd' | 'D' => b"\x04".to_vec(),
-                                'z' | 'Z' => b"\x1a".to_vec(),
-                                'l' | 'L' => b"\x0c".to_vec(),
-                                'a' | 'A' => b"\x01".to_vec(),
-                                'e' | 'E' => b"\x05".to_vec(),
-                                'k' | 'K' => b"\x0b".to_vec(),
-                                'u' | 'U' => b"\x15".to_vec(),
-                                'w' | 'W' => b"\x17".to_vec(),
-                                'r' | 'R' => b"\x12".to_vec(),
+                        if m.ctrl || m.command {
+                            // Ctrl+letter → control code; Ctrl+symbol maps
+                            // to its xterm equivalent.
+                            let cu = c.to_ascii_uppercase();
+                            match cu {
+                                'A'..='Z' => vec![(cu as u8) - b'A' + 1],
+                                '[' | '{' => vec![0x1b],
+                                '\\' | '|' => vec![0x1c],
+                                ']' | '}' => vec![0x1d],
+                                '^' | '~' => vec![0x1e],
+                                '_' | '/' => vec![0x1f],
+                                '?' => vec![0x7f],
+                                '@' | ' ' | '`' => vec![0],
                                 _ => return false,
                             }
                         } else if m.alt {
@@ -347,19 +442,56 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                             c.to_string().into_bytes()
                         }
                     }
-                    Key::Space => b" ".to_vec(),
+                    Key::Space => {
+                        if m.ctrl || m.command {
+                            vec![0]
+                        } else if m.alt {
+                            b"\x1b ".to_vec()
+                        } else {
+                            b" ".to_vec()
+                        }
+                    }
                     Key::F(n) => match n {
-                        1 => b"\x1bOP".to_vec(),
-                        2 => b"\x1bOQ".to_vec(),
-                        3 => b"\x1bOR".to_vec(),
-                        4 => b"\x1bOS".to_vec(),
+                        1 => {
+                            if mc == 1 {
+                                b"\x1bOP".to_vec()
+                            } else {
+                                format!("\x1b[1;{mc}P").into_bytes()
+                            }
+                        }
+                        2 => {
+                            if mc == 1 {
+                                b"\x1bOQ".to_vec()
+                            } else {
+                                format!("\x1b[1;{mc}Q").into_bytes()
+                            }
+                        }
+                        3 => {
+                            if mc == 1 {
+                                b"\x1bOR".to_vec()
+                            } else {
+                                format!("\x1b[1;{mc}R").into_bytes()
+                            }
+                        }
+                        4 => {
+                            if mc == 1 {
+                                b"\x1bOS".to_vec()
+                            } else {
+                                format!("\x1b[1;{mc}S").into_bytes()
+                            }
+                        }
+                        5 => format!("\x1b[15;{mc}~").into_bytes(),
+                        6 => format!("\x1b[17;{mc}~").into_bytes(),
+                        7 => format!("\x1b[18;{mc}~").into_bytes(),
+                        8 => format!("\x1b[19;{mc}~").into_bytes(),
+                        9 => format!("\x1b[20;{mc}~").into_bytes(),
+                        10 => format!("\x1b[21;{mc}~").into_bytes(),
+                        11 => format!("\x1b[23;{mc}~").into_bytes(),
+                        12 => format!("\x1b[24;{mc}~").into_bytes(),
                         _ => return false,
                     },
                     Key::Unknown => return false,
                 };
-                if !session_alive {
-                    return false;
-                }
                 let tabs = tabs_input.clone();
                 let t = tabs.borrow();
                 let Some(tab) = t.get(ai) else {
@@ -440,10 +572,21 @@ fn paint_term(
             let cells = if cell.wide == 1 { 2 } else { 1 };
             let x = TEXT_PAD + ci as f32 * cell_w;
             let cw = cell_w * cells as f32;
-            let bg = match cell.attr.bg_kind {
+            let (mut fg_kind, mut bg_kind, mut fg_raw, mut bg_raw) = (
+                cell.attr.fg_kind,
+                cell.attr.bg_kind,
+                cell.attr.fg,
+                cell.attr.bg,
+            );
+            if cell.attr.reverse {
+                std::mem::swap(&mut fg_kind, &mut bg_kind);
+                std::mem::swap(&mut fg_raw, &mut bg_raw);
+            }
+            let bg = match bg_kind {
                 0 => None,
-                1 => Some(PALETTE[(cell.attr.bg & 15) as usize]),
-                _ => Some(cell.attr.bg),
+                1 if bg_raw < 16 => Some(PALETTE[(bg_raw & 15) as usize]),
+                1 => Some(ansi256(bg_raw)),
+                _ => Some(bg_raw),
             };
             if let Some(bg) = bg {
                 scope.draw_rect(
@@ -460,22 +603,26 @@ fn paint_term(
             // Extend the run while fg/bg/attrs match and cells are narrow.
             let mut run = String::new();
             let mut run_cells = 0usize;
-            let fg0 = cell.attr.fg_kind;
-            let bg0 = cell.attr.bg_kind;
-            let fg_raw0 = cell.attr.fg;
-            let bg_raw0 = cell.attr.bg;
+            let fg0 = fg_kind;
+            let bg0 = bg_kind;
+            let fg_raw0 = fg_raw;
+            let bg_raw0 = bg_raw;
             let bold0 = cell.attr.bold;
+            let faint0 = cell.attr.faint;
+            let rev0 = cell.attr.reverse;
             let ul0 = cell.attr.underline;
             let mut cj = ci;
             while cj < end {
                 let c2 = &line[cj];
                 if c2.wide == 2
                     || c2.wide == 1
-                    || c2.attr.fg_kind != fg0
-                    || c2.attr.bg_kind != bg0
-                    || c2.attr.fg != fg_raw0
-                    || c2.attr.bg != bg_raw0
+                    || c2.attr.fg_kind != cell.attr.fg_kind
+                    || c2.attr.bg_kind != cell.attr.bg_kind
+                    || c2.attr.fg != cell.attr.fg
+                    || c2.attr.bg != cell.attr.bg
                     || c2.attr.bold != bold0
+                    || c2.attr.faint != faint0
+                    || c2.attr.reverse != rev0
                     || c2.attr.underline != ul0
                 {
                     break;
@@ -492,16 +639,21 @@ fn paint_term(
             if !text.trim().is_empty() {
                 let fg = match fg0 {
                     0 => DEFAULT_FG,
-                    1 => PALETTE[(fg_raw0 & 15) as usize],
+                    1 if fg_raw0 < 16 => PALETTE[(fg_raw0 & 15) as usize],
+                    1 => ansi256(fg_raw0),
                     _ => fg_raw0,
                 };
+                let mut color = hex_color(fg);
+                if faint0 {
+                    color = dim_color(color);
+                }
                 scope.draw_text_with_family(
                     text,
                     Vec2 {
                         x,
                         y: y + baseline,
                     },
-                    hex_color(fg),
+                    color,
                     Px(FONT_PX),
                     CODE_FAMILY,
                 );
@@ -516,7 +668,8 @@ fn paint_term(
                     },
                     hex_color(match fg0 {
                         0 => DEFAULT_FG,
-                        1 => PALETTE[(fg_raw0 & 15) as usize],
+                        1 if fg_raw0 < 16 => PALETTE[(fg_raw0 & 15) as usize],
+                        1 => ansi256(fg_raw0),
                         _ => fg_raw0,
                     }),
                     Px(0.0),
