@@ -196,12 +196,23 @@ impl vte::Perform for GridPerform {
             }
             'm' => {
                 let mut attr = g.cur_attr();
-                if p.is_empty() {
+                // Groups keep `:` sub-params together ([38,2,r,g,b]); `;`
+                // params arrive as separate one-element groups.
+                let groups: Vec<&[u16]> = params.iter().collect();
+                if groups.is_empty() {
                     attr = CellAttr::plain();
                 }
+                // Flattened view for `;`-separated extended colors, with
+                // group structure for `:` sub-params: expand each group to
+                // (code, sub[]) and walk with an index that extended-color
+                // codes advance past their payload.
+                let mut flat: Vec<u16> = Vec::new();
+                for grp in &groups {
+                    flat.extend_from_slice(grp);
+                }
                 let mut i = 0;
-                while i < p.len() {
-                    let code = p[i];
+                while i < flat.len() {
+                    let code = flat[i];
                     match code {
                         0 => attr = CellAttr::plain(),
                         1 => attr.bold = true,
@@ -217,20 +228,38 @@ impl vte::Perform for GridPerform {
                         24 => attr.underline = false,
                         27 => attr.reverse = false,
                         30..=37 => sgr_color(&mut attr, code - 30, false, true),
-                        38 => {
-                            // 38;5;n (256-color) or 38;2;r;g;b (RGB)
-                            if p.get(i + 1).copied().unwrap_or(0) == 5 {
-                                let n = p.get(i + 2).copied().unwrap_or(0);
-                                attr.fg_kind = 1;
-                                attr.fg = n as u32;
-                                i += 2;
-                            } else if p.get(i + 1).copied().unwrap_or(0) == 2 {
-                                let r = p.get(i + 2).copied().unwrap_or(0);
-                                let gg = p.get(i + 3).copied().unwrap_or(0);
-                                let b = p.get(i + 4).copied().unwrap_or(0);
-                                attr.fg_kind = 2;
-                                attr.fg = ((r as u32) << 16) | ((gg as u32) << 8) | b as u32;
-                                i += 4;
+                        38 | 48 | 58 => {
+                            // 38;5;n / 38;2;r;g;b (fg), 48;*;* (bg),
+                            // 58;*;* (underline color — tracked, not painted).
+                            let is_fg = code == 38;
+                            let is_bg = code == 48;
+                            match flat.get(i + 1).copied() {
+                                Some(5) => {
+                                    let n = flat.get(i + 2).copied().unwrap_or(0);
+                                    if is_fg {
+                                        attr.fg_kind = 1;
+                                        attr.fg = n as u32;
+                                    } else if is_bg {
+                                        attr.bg_kind = 1;
+                                        attr.bg = n as u32;
+                                    }
+                                    i += 2;
+                                }
+                                Some(2) => {
+                                    let r = flat.get(i + 2).copied().unwrap_or(0);
+                                    let gg = flat.get(i + 3).copied().unwrap_or(0);
+                                    let b = flat.get(i + 4).copied().unwrap_or(0);
+                                    let rgb = ((r as u32) << 16) | ((gg as u32) << 8) | b as u32;
+                                    if is_fg {
+                                        attr.fg_kind = 2;
+                                        attr.fg = rgb;
+                                    } else if is_bg {
+                                        attr.bg_kind = 2;
+                                        attr.bg = rgb;
+                                    }
+                                    i += 4;
+                                }
+                                _ => {}
                             }
                         }
                         39 => {
@@ -238,25 +267,11 @@ impl vte::Perform for GridPerform {
                             attr.fg = 0;
                         }
                         40..=47 => sgr_color(&mut attr, code - 40, false, false),
-                        48 => {
-                            if p.get(i + 1).copied().unwrap_or(0) == 5 {
-                                let n = p.get(i + 2).copied().unwrap_or(0);
-                                attr.bg_kind = 1;
-                                attr.bg = n as u32;
-                                i += 2;
-                            } else if p.get(i + 1).copied().unwrap_or(0) == 2 {
-                                let r = p.get(i + 2).copied().unwrap_or(0);
-                                let gg = p.get(i + 3).copied().unwrap_or(0);
-                                let b = p.get(i + 4).copied().unwrap_or(0);
-                                attr.bg_kind = 2;
-                                attr.bg = ((r as u32) << 16) | ((gg as u32) << 8) | b as u32;
-                                i += 4;
-                            }
-                        }
                         49 => {
                             attr.bg_kind = 0;
                             attr.bg = 0;
                         }
+                        59 => {} // underline color reset
                         90..=97 => sgr_color(&mut attr, code - 90, true, true),
                         100..=107 => sgr_color(&mut attr, code - 100, true, false),
                         _ => {}
@@ -342,5 +357,29 @@ mod tests {
         let v = g.visible();
         assert_eq!(v[0][0].attr.fg_kind, 1);
         assert_eq!(v[0][0].attr.fg, 196);
+    }
+
+    #[test]
+    fn sgr_underline_color_does_not_leak_attrs() {
+        // 58;2;r;g;b payload bytes must not be read as SGR codes: a `4`
+        // or `7` in the payload used to stick underline/reverse on.
+        let grid = perform_with(b"\x1b[58;2;100;150;4m\x1b[58;5;7mx");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert!(!v[0][0].attr.underline);
+        assert!(!v[0][0].attr.reverse);
+        assert!(!v[0][0].attr.faint);
+        assert!(!v[0][0].attr.bold);
+        assert_eq!(v[0][0].ch, 'x');
+    }
+
+    #[test]
+    fn sgr_colon_subparams_extended_color() {
+        let grid = perform_with(b"\x1b[38:2:255:0:0mx");
+        let g = grid.lock().unwrap();
+        let v = g.visible();
+        assert_eq!(v[0][0].attr.fg_kind, 2);
+        assert_eq!(v[0][0].attr.fg, 0xFF0000);
+        assert!(!v[0][0].attr.underline);
     }
 }
