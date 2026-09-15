@@ -287,6 +287,9 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
     // Drag-select anchor state lives in compose memory (like editor drag).
     let selecting: Rc<std::cell::Cell<bool>> =
         remember_with_key("rext:term_selecting", || std::cell::Cell::new(false));
+    // App-drag in progress (press forwarded to pty): moves keep forwarding.
+    let app_drag: Rc<std::cell::Cell<bool>> =
+        remember_with_key("rext:term_appdrag", || std::cell::Cell::new(false));
 
     // Viewport cell hit-test shared by down/move (plain paint row/col;
     // paint maps row_idx directly, so no scroll offset here).
@@ -306,14 +309,20 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
             .on_pointer_down({
                 let hit = hit_cell.clone();
                 let sel = selecting.clone();
+                let drag = app_drag.clone();
                 move |ev: PointerEvent| {
                     if !matches!(ev.event, PointerEventKind::Down(PointerButton::Primary)) {
                         return;
                     }
-                    // Shift+click extends; plain click starts a new selection.
-                    // A click without drag clears (handled on up with no move).
-                    sel.set(true);
                     let (row, col) = hit(ev.position.x, ev.position.y);
+                    // App mouse reporting (opencode et al.): forward unless
+                    // Shift forces a local selection (xterm convention).
+                    if mouse_forward(&tabs_down, ai, row, col, true, false, ev.modifiers.shift) {
+                        drag.set(true);
+                        return;
+                    }
+                    drag.set(false);
+                    sel.set(true);
                     if let Some(t) = tabs_down.borrow().get(ai) {
                         if let Ok(mut g) = t.grid.lock() {
                             if !ev.modifiers.shift {
@@ -328,11 +337,19 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
             .on_pointer_move({
                 let hit = hit_cell.clone();
                 let sel = selecting.clone();
+                let drag = app_drag.clone();
                 move |ev: PointerEvent| {
+                    let (row, col) = hit(ev.position.x, ev.position.y);
+                    // App drag in progress (press was forwarded): moves keep
+                    // forwarding (button-held only — hover never reports).
+                    if drag.get()
+                        && mouse_forward(&tabs_move, ai, row, col, false, false, ev.modifiers.shift)
+                    {
+                        return;
+                    }
                     if !sel.get() {
                         return;
                     }
-                    let (row, col) = hit(ev.position.x, ev.position.y);
                     if let Some(t) = tabs_move.borrow().get(ai) {
                         if let Ok(mut g) = t.grid.lock() {
                             g.select_to(row, col);
@@ -343,13 +360,27 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
             })
             .on_pointer_up({
                 let sel = selecting.clone();
-                move |_ev: PointerEvent| {
+                let drag = app_drag.clone();
+                move |ev: PointerEvent| {
                     sel.set(false);
+                    drag.set(false);
+                    // Forward release so app drags terminate (the "end"
+                    // that previously never fired inside TUIs).
+                    let col = ((ev.position.x - TEXT_PAD) / cell_advance())
+                        .floor()
+                        .max(0.0) as usize;
+                    let row = (ev.position.y / LINE_H).floor().max(0.0) as usize;
+                    mouse_forward(&tabs_up, ai, row, col, false, true, false);
                 }
             })
             .on_scroll(move |delta: Vec2| {
                 if let Some(t) = tabs_scroll.borrow_mut().get_mut(ai) {
                     t.scroll = (t.scroll + delta.y).max(0.0);
+                    // Selection coords are painted-row based; scrolling
+                    // re-maps the window, so drop it (matches keypress).
+                    if let Ok(mut g) = t.grid.lock() {
+                        g.clear_selection();
+                    }
                 }
                 Vec2::ZERO
             })
@@ -618,6 +649,55 @@ fn has_selection(tabs: &Rc<RefCell<Vec<TermTab>>>, ai: usize) -> bool {
         .get(ai)
         .and_then(|t| t.grid.lock().ok().map(|g| g.selected_text().is_some()))
         .unwrap_or(false)
+}
+
+/// Forward a mouse event to the pty when the app requested mouse reporting
+/// (xterm: drags belong to the app unless Shift is held). Returns true if
+/// forwarded (caller skips local selection). SGR 1006 encoding when the app
+/// negotiated it, legacy X10 otherwise.
+fn mouse_forward(
+    tabs: &Rc<RefCell<Vec<TermTab>>>,
+    ai: usize,
+    row: usize,
+    col: usize,
+    press: bool,
+    release: bool,
+    shift_held: bool,
+) -> bool {
+    let t = tabs.borrow();
+    let Some(tab) = t.get(ai) else {
+        return false;
+    };
+    let Ok(g) = tab.grid.lock() else {
+        return false;
+    };
+    if !g.mouse_reporting || shift_held {
+        return false;
+    }
+    let sgr = g.mouse_sgr;
+    drop(g);
+    let Some(s) = &tab.session else {
+        return false;
+    };
+    let (x, y) = (col + 1, row + 1);
+    if sgr {
+        // SGR 1006: `<Cb;Cx;CyM` (press/drag, Cb|=64 while dragging),
+        // `<3;Cx;Cym` (release).
+        let (cb, end) = if release {
+            (3, 'm')
+        } else if press {
+            (0, 'M')
+        } else {
+            (64, 'M')
+        };
+        s.write_input(format!("\x1b[<{cb};{x};{y}{end}").as_bytes());
+    } else {
+        let cb = if release { 3 } else { 0 } + 32;
+        let x = x.min(255 - 32) as u8 + 32;
+        let y = y.min(255 - 32) as u8 + 32;
+        s.write_input(&[0x1b, b'[', b'M', cb as u8, x, y]);
+    }
+    true
 }
 
 fn copy_selection(tabs: &Rc<RefCell<Vec<TermTab>>>, ai: usize) {

@@ -108,9 +108,14 @@ pub struct TermGrid {
     alt: Option<Vec<Vec<TermCell>>>,
     saved_cursor: (usize, usize),
     cur_attr: CellAttr,
-    /// Drag selection as viewport ((row, col), (row, col)), rows indexed
-    /// into the visible window like the cursor.
+    /// Drag selection as painted-row ((row, col), (row, col)): row 0 is
+    /// the top painted row, matching hit-test and paint's row_idx.
     pub selection: Option<((usize, usize), (usize, usize))>,
+    /// xterm mouse reporting requested by the app (1000/1002/1003).
+    /// Drags forward to the pty unless Shift is held.
+    pub mouse_reporting: bool,
+    /// SGR 1006 extended mouse coordinates.
+    pub mouse_sgr: bool,
 }
 
 impl TermGrid {
@@ -126,6 +131,8 @@ impl TermGrid {
             saved_cursor: (0, 0),
             cur_attr: CellAttr::plain(),
             selection: None,
+            mouse_reporting: false,
+            mouse_sgr: false,
         };
         g.ensure_rows();
         g
@@ -369,10 +376,11 @@ impl TermGrid {
         }
     }
 
-    /// Begin/extend a drag selection (viewport row/col). Any parser write
+    /// Begin/extend a drag selection (painted row/col). Any parser write
     /// or scroll clears it; resize clears it too.
     pub fn select_to(&mut self, row: usize, col: usize) {
-        let row = row.min(self.rows.saturating_sub(1));
+        let max_row = self.visible().len().saturating_sub(1);
+        let row = row.min(max_row);
         let col = col.min(self.cols.saturating_sub(1));
         match self.selection {
             None => self.selection = Some(((row, col), (row, col))),
@@ -414,15 +422,23 @@ impl TermGrid {
     }
 
     /// Selected text (Lathe `selection_to_string`): per-line trailing
-    /// whitespace trimmed, lines joined with `\n`.
+    /// whitespace trimmed, lines joined with `\n`. Selection rows are
+    /// painted-row indices into the current visible window.
     pub fn selected_text(&self) -> Option<String> {
         let ((r0, c0), (r1, c1)) = self.selection_ordered()?;
         if (r0, c0) == (r1, c1) {
             return None;
         }
         let vis = self.visible();
+        let max_row = vis.len().saturating_sub(1);
+        let (r0, c0, r1, c1) = (
+            r0.min(max_row),
+            c0,
+            r1.min(max_row),
+            c1,
+        );
         let mut lines: Vec<String> = Vec::new();
-        for (i, row) in vis.iter().enumerate().take(self.rows) {
+        for (i, row) in vis.iter().enumerate().take(vis.len()) {
             if i < r0 || i > r1 {
                 continue;
             }

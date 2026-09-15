@@ -16,6 +16,11 @@ pub struct GridPerform {
     pub app_cursor: bool,
     /// Bracketed paste (we just don't wrap pastes).
     pub bracketed_paste: bool,
+    /// xterm mouse reporting (1000/1002/1003). When active, drags belong
+    /// to the app (forwarded as SGR 1006 events); Shift forces local select.
+    pub mouse_mode: bool,
+    /// SGR (1006) extended mouse coordinates vs legacy X10 encoding.
+    pub mouse_sgr: bool,
 }
 
 impl GridPerform {
@@ -26,6 +31,8 @@ impl GridPerform {
             region: None,
             app_cursor: false,
             bracketed_paste: false,
+            mouse_mode: false,
+            mouse_sgr: false,
         }
     }
 
@@ -290,6 +297,14 @@ impl vte::Perform for GridPerform {
                         }
                         2004 => self.bracketed_paste = on,
                         1 => self.app_cursor = on,
+                        1000 | 1002 | 1003 => {
+                            self.mouse_mode = on;
+                            g.mouse_reporting = on;
+                        }
+                        1006 => {
+                            self.mouse_sgr = on;
+                            g.mouse_sgr = on;
+                        }
                         _ => {}
                     }
                 }
@@ -414,5 +429,28 @@ mod edit_tests {
         p2.feed(b"\x1b[1;1H\x1b[2X");
         let g = grid.lock().unwrap();
         assert_eq!(row_text(&g.visible()[0]), "  ef      ");
+    }
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::*;
+    use crate::term_grid::new_shared_grid;
+
+    #[test]
+    fn mouse_modes_tracked_on_grid() {
+        let grid = new_shared_grid(40, 10);
+        let mut p = GridPerform::new(grid.clone());
+        assert!(!grid.lock().unwrap().mouse_reporting);
+        p.feed(b"\x1b[?1000h\x1b[?1006h");
+        let g = grid.lock().unwrap();
+        assert!(g.mouse_reporting);
+        assert!(g.mouse_sgr);
+        drop(g);
+        let mut p2 = GridPerform::new(grid.clone());
+        p2.feed(b"\x1b[?1000l");
+        assert!(!grid.lock().unwrap().mouse_reporting);
+        // SGR 1006 stays until explicitly disabled.
+        assert!(grid.lock().unwrap().mouse_sgr);
     }
 }
