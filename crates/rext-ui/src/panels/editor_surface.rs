@@ -21,6 +21,44 @@ pub fn EditorSurface(session: SessionRef) -> View {
     // Cell is Copy-friendly; store it inside a Mutable-friendly Rc via remember.
     let size_px: Rc<Cell<(f32, f32)>> =
         remember_with_key("rext:ed_size", || Cell::new((800.0f32, 600.0f32)));
+    // Drive wrap width from last frame's measured size (paint must never
+    // take ws.borrow_mut(): the paint walk runs under a ws.borrow() held
+    // elsewhere → RefCell panic). One frame of lag, self-correcting.
+    {
+        use repose_text::metrics_for_textfield;
+        let wrap_on = *session.soft_wrap.get();
+        let (w, _) = size_px.get();
+        if wrap_on {
+            let probe = metrics_for_textfield(
+                "MMMMMMMMMM",
+                FONT_PX,
+                crate::metrics_cache::CODE_FAMILY,
+                400,
+                0,
+                0.0,
+                None,
+            );
+            let total: f32 = probe.positions.last().copied().unwrap_or(FONT_PX * 10.0);
+            let adv = (total / 10.0).max(1.0);
+            let cols = ((w - 120.0) / adv).floor() as usize;
+            let mut ws = session.ws.borrow_mut();
+            if let Some(h) = ws.active_mut() {
+                if cols > 8 {
+                    h.display.soft_wrap = rext_core::SoftWrap::EditorWidth(w);
+                    h.display.set_wrap_cols(Some(cols));
+                } else {
+                    h.display.soft_wrap = rext_core::SoftWrap::Off;
+                    h.display.set_wrap_cols(None);
+                }
+            }
+        } else {
+            let mut ws = session.ws.borrow_mut();
+            if let Some(h) = ws.active_mut() {
+                h.display.soft_wrap = rext_core::SoftWrap::Off;
+                h.display.set_wrap_cols(None);
+            }
+        }
+    }
     let dragging: Rc<Cell<bool>> =
         remember_with_key("rext:ed_drag", || Cell::new(false));
     let metrics: Rc<RefCell<LineMetricsCache>> =
@@ -59,17 +97,25 @@ pub fn EditorSurface(session: SessionRef) -> View {
         let Some(h) = ws.active() else {
             return Point::default();
         };
-        let row = h.scroll_row + (y / LINE_H).floor().max(0.0) as usize;
-        let row = row.min(h.buffer.len_lines().saturating_sub(1));
-        let display = h.display.display_line(&h.buffer, row);
+        let drow = h.scroll_row + (y / LINE_H).floor().max(0.0) as usize;
+        let (row, wrap_idx) = h.display.buffer_row_of(&h.buffer, drow);
+        let segs = h.display.wrap_segments(&h.buffer, row);
+        let base_col = segs.get(wrap_idx).map(|(s, _)| *s).unwrap_or(0);
+        let segment = h.display.display_segment(&h.buffer, row, wrap_idx);
         let mut cache = metrics_hit.borrow_mut();
-        let m = cache.metrics(h.buffer.version(), row, &display, FONT_PX);
+        let m = cache.metrics_seg(
+            h.buffer.version(),
+            row,
+            wrap_idx,
+            &segment,
+            FONT_PX,
+        );
         let local_x = (x - gutter_w - TEXT_PAD).max(0.0);
-        let dcol = LineMetricsCache::col_for_x(m, local_x);
+        let dcol = base_col + LineMetricsCache::col_for_x(m, local_x);
         h.display.display_to_point(
             &h.buffer,
             DisplayPoint {
-                row,
+                row: drow,
                 column: dcol,
             },
         )
@@ -246,10 +292,35 @@ fn paint(
         );
         return;
     };
+    let ws = session.ws.borrow();
+    let Some(ed) = ws.active() else {
+        // No buffer (shouldn't normally happen — Workspace keeps a scratch
+        // buffer — but paint the empty state instead of a dead canvas).
+        scope.draw_rect(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+            },
+            chrome.editor_bg,
+            Px(0.0),
+        );
+        scope.draw_text(
+            "No open buffer — Ctrl+P → File: New Untitled",
+            Vec2 {
+                x: gutter_w + TEXT_PAD,
+                y: h * 0.4,
+            },
+            chrome.gutter_fg_active,
+            Px(FONT_PX),
+        );
+        return;
+    };
     let buf = &ed.buffer;
     let first = ed.scroll_row;
     let visible = (h / LINE_H).ceil() as usize + 2;
-    let last = (first + visible).min(buf.len_lines());
+    let last_d = (first + visible).min(ed.display.display_row_count(buf));
     let text_x = gutter_w + TEXT_PAD;
     let baseline = (LINE_H - FONT_PX) * 0.5;
 
@@ -286,14 +357,17 @@ fn paint(
     // Diff hunks for the visible window, resolved to (row_range, color).
     // Deleted hunks are zero-width at the deletion row: paint the marker on
     // that row itself. `session.diffs` is a separate RefCell from `ws`, so
-    // borrowing both is safe.
+    // borrowing both is safe. Hunk rows are buffer rows; the last visible
+    // buffer row derives from the last display row.
+    let last_buf_row = ed.display.buffer_row_of(buf, last_d).0;
+    let first_buf_row = ed.display.buffer_row_of(buf, first).0;
     let diff_marks: Vec<(std::ops::Range<usize>, Color)> = {
         let active_id = ws.active_id();
         let diffs = session.diffs.borrow();
         match active_id.and_then(|id| diffs.get(&id)) {
             None => Vec::new(),
             Some(d) => d
-                .hunks_intersecting_rows(first..last)
+                .hunks_intersecting_rows(first_buf_row..last_buf_row + 1)
                 .map(|h| {
                     let color = match h.kind {
                         rext_core::HunkKind::Added => chrome.diff_added,
@@ -306,16 +380,19 @@ fn paint(
         }
     };
 
-    for row in first..last {
-        let y = (row - first) as f32 * LINE_H;
-        let display = ed.display.display_line(buf, row);
+    for drow in first..last_d {
+        let (row, wrap_idx) = ed.display.buffer_row_of(buf, drow);
+        let y = (drow - first) as f32 * LINE_H;
+        let segs = ed.display.wrap_segments(buf, row);
+        let seg_start = segs.get(wrap_idx).map(|(s, _)| *s).unwrap_or(0);
+        let display = ed.display.display_segment(buf, row, wrap_idx);
 
-        // indent guides (before text so glyphs paint over the top pixel)
-        {
+        // indent guides (first wrap row only; indent lives at line start)
+        if wrap_idx == 0 {
             let raw = buf.line(row);
             let indent_chars = raw.chars().take_while(|c| *c == ' ' || *c == '\t').count();
             if indent_chars >= 2 {
-                let m = cache.metrics(buf.version(), row, &display, FONT_PX);
+                let m = cache.metrics_seg(buf.version(), row, 0, &display, FONT_PX);
                 let tab_w = 4;
                 let mut col = 0usize;
                 for ch in raw.chars().take(indent_chars) {
@@ -369,21 +446,28 @@ fn paint(
 
         // find matches (all subtle, active one stronger)
         if !find_matches.is_empty() {
-            let m = cache.metrics(buf.version(), row, &display, FONT_PX);
+            let m = cache.metrics_seg(buf.version(), row, wrap_idx, &display, FONT_PX);
             for (i, (mr, mc0, mc1)) in find_matches.iter().enumerate() {
                 if *mr != row {
                     continue;
                 }
-                let d0 = ed
+                let dp0 = ed
                     .display
-                    .point_to_display(buf, Point { row, column: *mc0 })
-                    .column;
-                let d1 = ed
+                    .point_to_display(buf, Point { row, column: *mc0 });
+                let dp1 = ed
                     .display
-                    .point_to_display(buf, Point { row, column: *mc1 })
-                    .column;
-                let x0 = text_x + LineMetricsCache::x_for_col(m, d0);
-                let x1 = text_x + LineMetricsCache::x_for_col(m, d1);
+                    .point_to_display(buf, Point { row, column: *mc1 });
+                if drow < dp0.row || drow > dp1.row {
+                    continue;
+                }
+                // Clip the match span to this segment.
+                let c0 = if dp0.row == drow { dp0.column } else { seg_start }.max(seg_start);
+                let c1 = if dp1.row == drow { dp1.column } else { seg_start + display.chars().count().max(1) };
+                if c1 <= seg_start || c0 < seg_start {
+                    continue;
+                }
+                let x0 = text_x + LineMetricsCache::x_for_col(m, c0 - seg_start);
+                let x1 = text_x + LineMetricsCache::x_for_col(m, c1.max(c0 + 1) - seg_start);
                 let is_active = i == find_active;
                 scope.draw_rect(
                     Rect {
@@ -402,29 +486,30 @@ fn paint(
             }
         }
 
-        // selections (all cursors)
+        // selections (all cursors), clipped to this segment
         for (sel_a, sel_b) in &sel_ranges {
             if sel_a == sel_b {
                 continue;
             }
-            let ls = buf.offset_of(Point { row, column: 0 });
-            let le = ls + buf.line_len(row);
-            let s = (*sel_a).max(ls);
-            let en = (*sel_b).min(le);
-            if s < en {
-                let m = cache.metrics(buf.version(), row, &display, FONT_PX);
-                let col0 = buf.point_of(s).column;
-                let col1 = buf.point_of(en).column;
-                let d0 = ed
-                    .display
-                    .point_to_display(buf, Point { row, column: col0 })
-                    .column;
-                let d1 = ed
-                    .display
-                    .point_to_display(buf, Point { row, column: col1 })
-                    .column;
-                let x0 = text_x + LineMetricsCache::x_for_col(m, d0);
-                let x1 = text_x + LineMetricsCache::x_for_col(m, d1);
+            let pa = buf.point_of(*sel_a);
+            let pb = buf.point_of(*sel_b);
+            let dpa = ed.display.point_to_display(buf, pa);
+            let dpb = ed.display.point_to_display(buf, pb);
+            let (lo, hi) = if (dpa.row, dpa.column) <= (dpb.row, dpb.column) {
+                (dpa, dpb)
+            } else {
+                (dpb, dpa)
+            };
+            if drow < lo.row || drow > hi.row {
+                continue;
+            }
+            let seg_end = seg_start + display.chars().count();
+            let c0 = (if lo.row == drow { lo.column } else { seg_start }).clamp(seg_start, seg_end);
+            let c1 = (if hi.row == drow { hi.column } else { seg_end }).clamp(seg_start, seg_end);
+            if c0 < c1 {
+                let m = cache.metrics_seg(buf.version(), row, wrap_idx, &display, FONT_PX);
+                let x0 = text_x + LineMetricsCache::x_for_col(m, c0 - seg_start);
+                let x1 = text_x + LineMetricsCache::x_for_col(m, c1 - seg_start);
                 scope.draw_rect(
                     Rect {
                         x: x0,
@@ -438,26 +523,31 @@ fn paint(
             }
         }
 
-        // line number (UI font — gutter is chrome, not code)
-        let num = format!("{}", row + 1);
-        let nx = gutter_w - GUTTER_PAD - num.len() as f32 * FONT_PX * 0.55;
-        scope.draw_text(
-            num,
-            Vec2 {
-                x: nx,
-                y: y + baseline,
-            },
-            if caret_rows.contains(&row) {
-                chrome.gutter_fg_active
-            } else {
-                chrome.gutter_fg
-            },
-            Px(FONT_PX * 0.85),
-        );
+        // line number (first wrap row only; UI font — gutter is chrome)
+        if wrap_idx == 0 {
+            let num = format!("{}", row + 1);
+            let nx = gutter_w - GUTTER_PAD - num.len() as f32 * FONT_PX * 0.55;
+            scope.draw_text(
+                num,
+                Vec2 {
+                    x: nx,
+                    y: y + baseline,
+                },
+                if caret_rows.contains(&row) {
+                    chrome.gutter_fg_active
+                } else {
+                    chrome.gutter_fg
+                },
+                Px(FONT_PX * 0.85),
+            );
+        }
 
         for (range, color) in &diff_marks {
             // Non-empty ranges use contains; deleted (empty) hunks paint on
-            // their anchor row.
+            // their anchor row. First wrap row only to avoid repeat markers.
+            if wrap_idx != 0 {
+                break;
+            }
             let hit = if range.is_empty() {
                 range.start == row
             } else {
@@ -479,12 +569,14 @@ fn paint(
         }
 
         if !display.is_empty() {
-            paint_spans(
+            paint_spans_seg(
                 scope,
                 session,
                 buf,
                 row,
+                wrap_idx,
                 &display,
+                seg_start,
                 text_x,
                 y + baseline,
                 chrome,
@@ -492,7 +584,6 @@ fn paint(
             );
         }
     }
-
     // carets (all cursors; primary last so it paints on top)
     let mut carets: Vec<_> = ed
         .selections
@@ -508,13 +599,16 @@ fn paint(
         }
     });
     for cdp in carets {
-        if cdp.row < first || cdp.row >= last {
+        if cdp.row < first || cdp.row >= last_d {
             continue;
         }
         let y = (cdp.row - first) as f32 * LINE_H;
-        let display = ed.display.display_line(buf, cdp.row);
-        let m = cache.metrics(buf.version(), cdp.row, &display, FONT_PX);
-        let cx = text_x + LineMetricsCache::x_for_col(m, cdp.column);
+        let (brow, widx) = ed.display.buffer_row_of(buf, cdp.row);
+        let segs = ed.display.wrap_segments(buf, brow);
+        let seg_start = segs.get(widx).map(|(s, _)| *s).unwrap_or(0);
+        let segment = ed.display.display_segment(buf, brow, widx);
+        let m = cache.metrics_seg(buf.version(), brow, widx, &segment, FONT_PX);
+        let cx = text_x + LineMetricsCache::x_for_col(m, cdp.column.saturating_sub(seg_start));
         scope.draw_rect(
             Rect {
                 x: cx,
@@ -527,7 +621,7 @@ fn paint(
         );
     }
 
-    paint_matching_brackets(scope, session, buf, ed, text_x, first, last, cache, chrome);
+    paint_matching_brackets(scope, session, buf, ed, text_x, first, last_d, cache, chrome);
 
     scope.draw_rect(
         Rect {
@@ -556,12 +650,14 @@ fn scope_color(chrome: &crate::chrome::EditorChrome, scope: rext_core::Scope) ->
     }
 }
 
-fn paint_spans(
+fn paint_spans_seg(
     scope: &mut DrawScope,
     session: &SessionRef,
     buf: &rext_core::Buffer,
     row: usize,
-    display: &str,
+    wrap_idx: usize,
+    segment: &str,
+    seg_start: usize,
     text_x: f32,
     baseline_y: f32,
     chrome: &crate::chrome::EditorChrome,
@@ -594,9 +690,11 @@ fn paint_spans(
         }
         map
     };
-    let m = cache.metrics(buf.version(), row, display, FONT_PX);
+    let seg_end = seg_start + segment.chars().count();
+    let m = cache.metrics_seg(buf.version(), row, wrap_idx, segment, FONT_PX);
 
-    // Collect (char_range, color) pieces intersecting this line.
+    // Collect (char_range, color) pieces intersecting this segment, in
+    // segment-relative display cols.
     let mut pieces: Vec<(std::ops::Range<usize>, Color)> = Vec::new();
     for (byte_range, hl_scope) in &spans {
         let n = byte_to_char.len() - 1;
@@ -611,13 +709,17 @@ fn paint_spans(
         }
         let cs = buf.point_of(s).column;
         let ce = buf.point_of(e).column;
-        pieces.push((cs..ce, scope_color(chrome, *hl_scope)));
+        let d0 = ed_display_col(buf, row, cs).clamp(seg_start, seg_end);
+        let d1 = ed_display_col(buf, row, ce).clamp(seg_start, seg_end);
+        if d0 < d1 {
+            pieces.push((d0 - seg_start..d1 - seg_start, scope_color(chrome, *hl_scope)));
+        }
     }
     pieces.sort_by_key(|(r, _)| r.start);
 
     if pieces.is_empty() {
         scope.draw_text_with_family(
-            display,
+            segment,
             Vec2 { x: text_x, y: baseline_y },
             chrome.text,
             Px(FONT_PX),
@@ -626,20 +728,17 @@ fn paint_spans(
         return;
     }
 
-    // Fill gaps with default color, draw each piece via display-col mapping.
-    let mut cursor = 0usize;
-    let n_chars = display.chars().count();
+    let n_chars = segment.chars().count();
     let draw_piece = |scope: &mut DrawScope, cs: usize, ce: usize, color: Color| {
         if cs >= ce || cs >= n_chars {
             return;
         }
         let ce = ce.min(n_chars);
-        let text: String = display.chars().skip(cs).take(ce - cs).collect();
+        let text: String = segment.chars().skip(cs).take(ce - cs).collect();
         if text.is_empty() {
             return;
         }
-        let d0 = ed_display_col(buf, row, cs);
-        let x0 = text_x + LineMetricsCache::x_for_col(m, d0);
+        let x0 = text_x + LineMetricsCache::x_for_col(m, cs);
         scope.draw_text_with_family(
             text,
             Vec2 { x: x0, y: baseline_y },
@@ -648,6 +747,7 @@ fn paint_spans(
             CODE_FAMILY,
         );
     };
+    let mut cursor = 0usize;
     for (r, color) in pieces {
         if r.start > cursor {
             draw_piece(scope, cursor, r.start, chrome.text);
@@ -683,8 +783,8 @@ fn paint_matching_brackets(
     buf: &rext_core::Buffer,
     ed: &rext_core::BufferHandle,
     text_x: f32,
-    first: usize,
-    last: usize,
+    first_d: usize,
+    last_d: usize,
     cache: &mut LineMetricsCache,
     chrome: &crate::chrome::EditorChrome,
 ) {
@@ -731,22 +831,27 @@ fn paint_matching_brackets(
             continue;
         }
         let sp = buf.point_of(s);
-        if sp.row < first || sp.row >= last {
+        let ep = buf.point_of(e);
+        let dsp = ed.display.point_to_display(buf, sp);
+        let dep = ed.display.point_to_display(buf, ep);
+        if dsp.row < first_d || dsp.row >= last_d {
             continue;
         }
-        let display = ed.display.display_line(buf, sp.row);
-        let m = cache.metrics(buf.version(), sp.row, &display, FONT_PX);
-        let d0 = ed
-            .display
-            .point_to_display(buf, sp)
-            .column;
-        let x0 = text_x + LineMetricsCache::x_for_col(m, d0);
-        let y = (sp.row - first) as f32 * LINE_H;
-        let w = (LineMetricsCache::x_for_col(
-            m,
-            ed.display.point_to_display(buf, buf.point_of(e)).column,
-        ) - x0)
-            .max(6.0);
+        let (brow, widx) = ed.display.buffer_row_of(buf, dsp.row);
+        let segs = ed.display.wrap_segments(buf, brow);
+        let seg_start = segs.get(widx).map(|(x, _)| *x).unwrap_or(0);
+        let segment = ed.display.display_segment(buf, brow, widx);
+        let m = cache.metrics_seg(buf.version(), brow, widx, &segment, FONT_PX);
+        let d0 = dsp.column;
+        let x0 = text_x + LineMetricsCache::x_for_col(m, d0.saturating_sub(seg_start));
+        let y = (dsp.row - first_d) as f32 * LINE_H;
+        // Width spans to the pair end when both ends share this segment;
+        // otherwise extend to the segment end.
+        let w = if dep.row == dsp.row {
+            (LineMetricsCache::x_for_col(m, dep.column.saturating_sub(seg_start)) - x0).max(6.0)
+        } else {
+            (LineMetricsCache::x_for_col(m, segment.chars().count()) - x0).max(6.0)
+        };
         scope.draw_rect(
             Rect {
                 x: x0 - 1.0,

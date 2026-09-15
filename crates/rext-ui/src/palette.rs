@@ -244,6 +244,11 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
             run: Rc::new(|s| s.reveal_active()),
         },
         Item {
+            label: "View: Toggle Soft Wrap".into(),
+            detail: String::new(),
+            run: Rc::new(|s| s.toggle_wrap()),
+        },
+        Item {
             label: "Tasks: Refresh".into(),
             detail: "reload .vscode/tasks.json".into(),
             run: Rc::new(|s| {

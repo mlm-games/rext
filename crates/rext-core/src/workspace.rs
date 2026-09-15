@@ -9,6 +9,8 @@ pub struct BufferHandle {
     pub buffer: Buffer,
     pub selections: Selections,
     pub history: History,
+    /// First visible **display** row (soft-wrap aware; == buffer row when
+    /// wrap is off).
     pub scroll_row: usize,
     pub goal_column: Option<usize>,
     pub display: DisplayMap,
@@ -170,7 +172,7 @@ impl Workspace {
             }
             Cmd::ScrollBy { rows } => {
                 if let Some(h) = self.active_mut() {
-                    let max = h.buffer.len_lines().saturating_sub(1);
+                    let max = h.display.display_row_count(&h.buffer).saturating_sub(1);
                     h.scroll_row = (h.scroll_row as isize + rows).clamp(0, max as isize) as usize;
                     return true;
                 }
@@ -622,11 +624,11 @@ pub fn clamp_point_pub(buf: &Buffer, p: Point) -> Point {
 
 fn ensure_visible(h: &mut BufferHandle, vis: usize) {
     let vis = vis.max(1);
-    let row = h.head().row;
-    if row < h.scroll_row {
-        h.scroll_row = row;
-    } else if row >= h.scroll_row + vis {
-        h.scroll_row = row + 1 - vis;
+    let dp = h.display.point_to_display(&h.buffer, h.head());
+    if dp.row < h.scroll_row {
+        h.scroll_row = dp.row;
+    } else if dp.row >= h.scroll_row + vis {
+        h.scroll_row = dp.row + 1 - vis;
     }
 }
 

@@ -25,6 +25,7 @@ pub struct Session {
     pub search_query: Mutable<String>,
     pub search_case: Mutable<bool>,
     pub search_word: Mutable<bool>,
+    pub soft_wrap: Mutable<bool>,
     pub syntax: SyntaxRegistry,
     pub lsp: RefCell<LspManager>,
     pub lsp_enabled: Mutable<bool>,
@@ -392,6 +393,16 @@ impl Session {
         }
     }
 
+    pub fn toggle_wrap(&self) {
+        self.soft_wrap.update(|v| *v = !*v);
+        self.ws.borrow_mut().status = if *self.soft_wrap.get() {
+            "soft wrap: on".into()
+        } else {
+            "soft wrap: off".into()
+        };
+        self.bump();
+    }
+
     /// Collapse every expanded directory.
     pub fn collapse_all(&self) {
         let mut tree = self.tree.borrow_mut();
@@ -542,6 +553,7 @@ pub fn use_session() -> SessionRef {
             search_query: Mutable::new(String::new()),
             search_case: Mutable::new(false),
             search_word: Mutable::new(false),
+            soft_wrap: Mutable::new(std::env::var("REXT_WRAP").is_ok_and(|v| v == "1")),
             syntax: SyntaxRegistry::new(),
             lsp: RefCell::new(LspManager::new()),
             lsp_enabled: Mutable::new(false),
@@ -713,11 +725,11 @@ impl Session {
             h.selections
                 .replace_all(&h.buffer, vec![Selection::caret(point)]);
             let vis = 40;
-            let row = point.row;
-            if row < h.scroll_row {
-                h.scroll_row = row;
-            } else if row >= h.scroll_row + vis {
-                h.scroll_row = row + 1 - vis;
+            let dp = h.display.point_to_display(&h.buffer, point);
+            if dp.row < h.scroll_row {
+                h.scroll_row = dp.row;
+            } else if dp.row >= h.scroll_row + vis {
+                h.scroll_row = dp.row + 1 - vis;
             }
         }
         drop(ws);

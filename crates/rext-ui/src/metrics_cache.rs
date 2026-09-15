@@ -15,8 +15,8 @@ const FONT_STYLE: u8 = 0;
 
 #[derive(Default)]
 pub struct LineMetricsCache {
-    /// (buffer_version, row) -> metrics for display line string
-    map: HashMap<(u64, usize), (String, TextMetrics)>,
+    /// (buffer_version, row, wrap_idx) -> metrics for display segment string
+    map: HashMap<(u64, usize, usize), (String, TextMetrics)>,
 }
 
 impl LineMetricsCache {
@@ -27,7 +27,18 @@ impl LineMetricsCache {
         display_line: &str,
         font_px: f32,
     ) -> &TextMetrics {
-        let key = (version, row);
+        self.metrics_seg(version, row, 0, display_line, font_px)
+    }
+
+    pub fn metrics_seg(
+        &mut self,
+        version: u64,
+        row: usize,
+        wrap_idx: usize,
+        display_line: &str,
+        font_px: f32,
+    ) -> &TextMetrics {
+        let key = (version, row, wrap_idx);
         let needs = match self.map.get(&key) {
             Some((s, _)) if s == display_line => false,
             _ => true,
