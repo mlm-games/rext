@@ -14,6 +14,7 @@ pub const PANEL_FILES: PanelId = 1;
 pub const PANEL_EDITOR: PanelId = 2;
 pub const PANEL_PROBLEMS: PanelId = 3;
 pub const PANEL_TERMINAL: PanelId = 4;
+pub const PANEL_SPLIT_DIFF: PanelId = 6;
 
 fn default_dock() -> DockState {
     let root = DockNode {
@@ -58,11 +59,17 @@ pub fn EditorShell(session: SessionRef) -> View {
     let th = theme();
     // showcase pattern: remember_with_key -> Rc<RefCell<DockState>>
     let dock = remember_with_key("rext:dock", || RefCell::new(default_dock()));
+    // Palette "Diff: Split View" focuses the Diff tab (bottom node id 5).
+    if *session.diff_focus_requested.get() {
+        session.diff_focus_requested.set(false);
+        dock.borrow_mut().set_active(5, PANEL_SPLIT_DIFF);
+    }
 
     let s_files = session.clone();
     let s_ed = session.clone();
     let sess_prob = session.clone();
     let sess_term = session.clone();
+    let sess_diff = session.clone();
     let panels = vec![
         DockPanel {
             id: PANEL_FILES,
@@ -83,6 +90,11 @@ pub fn EditorShell(session: SessionRef) -> View {
             id: PANEL_TERMINAL,
             title: "Terminal".into(),
             content: Rc::new(move || panels::terminal::TerminalPanel(sess_term.clone())),
+        },
+        DockPanel {
+            id: PANEL_SPLIT_DIFF,
+            title: "Diff".into(),
+            content: Rc::new(move || panels::split_diff::SplitDiffPanel(sess_diff.clone())),
         },
     ];
 

@@ -144,6 +144,11 @@ impl DiffStore {
         self.by_buffer.get(id)
     }
 
+    /// HEAD base text for the split-diff left pane (Lathe split Left).
+    pub fn base_text(&self, id: &BufferId) -> Option<&str> {
+        self.base_texts.get(id).map(|s| s.as_str())
+    }
+
     pub fn remove(&mut self, id: &BufferId) {
         self.by_buffer.remove(id);
         self.base_texts.remove(id);

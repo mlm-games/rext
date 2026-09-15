@@ -6,3 +6,4 @@ pub mod problems;
 pub mod status_bar;
 pub mod tab_bar;
 pub mod terminal;
+pub mod split_diff;

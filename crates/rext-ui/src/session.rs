@@ -14,6 +14,7 @@ pub struct Session {
     pub palette_query: Mutable<String>,
     pub palette_sel: Mutable<usize>,
     pub palette_search_mode: Mutable<bool>,
+    pub diff_focus_requested: Mutable<bool>,
     pub tree: RefCell<Vec<TreeEntry>>,
     recent: RefCell<Vec<String>>,
     search_history: RefCell<Vec<String>>,
@@ -643,6 +644,12 @@ impl Session {
         }
     }
 
+    pub fn open_split_diff(&self) {
+        self.refresh_diffs();
+        self.diff_focus_requested.set(true);
+        self.bump();
+    }
+
     pub fn toggle_wrap(&self) {
         self.soft_wrap.update(|v| *v = !*v);
         self.ws.borrow_mut().status = if *self.soft_wrap.get() {
@@ -792,6 +799,7 @@ pub fn use_session() -> SessionRef {
             palette_query: Mutable::new(String::new()),
             palette_sel: Mutable::new(0usize),
             palette_search_mode: Mutable::new(false),
+            diff_focus_requested: Mutable::new(false),
             recent: RefCell::new(Vec::new()),
             search_history: RefCell::new(Vec::new()),
             search_history_idx: RefCell::new(None),

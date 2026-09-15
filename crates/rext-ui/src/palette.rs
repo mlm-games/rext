@@ -273,6 +273,11 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
             run: Rc::new(|s| s.toggle_wrap()),
         },
         Item {
+            label: "Diff: Split View (HEAD)".into(),
+            detail: "side-by-side HEAD ↔ working copy".into(),
+            run: Rc::new(|s| s.open_split_diff()),
+        },
+        Item {
             label: "Tasks: Refresh".into(),
             detail: "reload .vscode/tasks.json".into(),
             run: Rc::new(|s| {
