@@ -24,6 +24,9 @@ pub struct Session {
     pub find_open: Mutable<bool>,
     pub find_query: Mutable<String>,
     pub find_match_idx: Mutable<usize>,
+    pub find_case: Mutable<bool>,
+    pub find_word: Mutable<bool>,
+    pub find_regex: Mutable<bool>,
     pub search_query: Mutable<String>,
     pub search_case: Mutable<bool>,
     pub search_word: Mutable<bool>,
@@ -108,12 +111,57 @@ impl Session {
         self.search_query.set(text);
     }
 
+    /// Project search over open buffers + disk (used by replace-all,
+    /// select-all; the Search dock tab was removed, Ctrl+F covers buffer).
+    pub fn run_search(&self) -> Vec<rext_core::SearchHit> {
+        use rext_core::{SearchOptions, SearchQuery};
+        let q = self.search_query.get().clone();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let opts = SearchOptions {
+            case_sensitive: *self.search_case.get(),
+            whole_word: *self.search_word.get(),
+            regex: *self.search_regex.get(),
+            include_globs: self.search_include.get().clone(),
+            exclude_globs: self.search_exclude.get().clone(),
+            ..Default::default()
+        };
+        let query = if opts.regex {
+            SearchQuery::regex(&q, opts)
+        } else {
+            SearchQuery::text(&q, opts)
+        };
+        let Ok(query) = query else {
+            return Vec::new();
+        };
+        let ws = self.ws.borrow();
+        let open: Vec<(std::path::PathBuf, String)> = ws
+            .buffers
+            .values()
+            .filter_map(|h| {
+                h.buffer.path().map(|p| {
+                    (
+                        p.to_path_buf(),
+                        (0..h.buffer.len_lines())
+                            .map(|r| h.buffer.line(r))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                })
+            })
+            .collect();
+        let root = ws.root.clone();
+        drop(ws);
+        rext_core::search_project(&root, &query, &open)
+    }
+
     /// Lathe ReplaceAll: apply `replacement` to every current project hit.
     /// Each touched buffer gets one undoable "replace" transaction.
     /// Returns (files_touched, replacements).
     pub fn search_replace_all(&self) -> (usize, usize) {
         use rext_core::{Edit, SearchOptions, SearchQuery};
-        let hits = crate::panels::search_panel::run_search(self);
+        let hits = self.run_search();
         if hits.is_empty() {
             return (0, 0);
         }
@@ -219,7 +267,7 @@ impl Session {
         let Some(active_path) = active_path else {
             return;
         };
-        let hits = crate::panels::search_panel::run_search(self);
+        let hits = self.run_search();
         let mut ws = self.ws.borrow_mut();
         let active = match ws.active_id() {
             Some(id) => id,
@@ -753,6 +801,9 @@ pub fn use_session() -> SessionRef {
             find_open: Mutable::new(false),
             find_query: Mutable::new(String::new()),
             find_match_idx: Mutable::new(0usize),
+            find_case: Mutable::new(false),
+            find_word: Mutable::new(false),
+            find_regex: Mutable::new(false),
             search_query: Mutable::new(String::new()),
             search_case: Mutable::new(false),
             search_word: Mutable::new(false),

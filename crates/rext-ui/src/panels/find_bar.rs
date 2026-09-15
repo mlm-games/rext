@@ -47,6 +47,12 @@ pub fn FindBar(session: SessionRef) -> View {
     let s_next = session.clone();
     let s_tf = session.clone();
     let s_sub = session.clone();
+    let s_case = session.clone();
+    let s_word = session.clone();
+    let s_regex = session.clone();
+    let case_on = *session.find_case.get();
+    let word_on = *session.find_word.get();
+    let regex_on = *session.find_regex.get();
 
     Box(Modifier::new()
         .fill_max_width()
@@ -86,6 +92,11 @@ pub fn FindBar(session: SessionRef) -> View {
             Text(count_text)
                 .size(Sp(11.0))
                 .color(th.on_surface_variant),
+            Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+                find_chip(s_case, "Aa", case_on),
+                find_chip(s_word, "W", word_on),
+                find_chip(s_regex, ".*", regex_on),
+            )),
             Box(Modifier::new()
                 .size(Dp(22.0), Dp(22.0))
                 .on_click(move || {
@@ -135,7 +146,17 @@ pub fn find_matches(session: &SessionRef) -> (usize, Vec<(usize, usize, usize)>)
     let Some(h) = ws.active() else {
         return (0, Vec::new());
     };
-    let Ok(query) = SearchQuery::text(&q, Default::default()) else {
+    let opts = rext_core::SearchOptions {
+        case_sensitive: *session.find_case.get(),
+        whole_word: *session.find_word.get(),
+        ..Default::default()
+    };
+    let query = if *session.find_regex.get() {
+        SearchQuery::regex(&q, opts)
+    } else {
+        SearchQuery::text(&q, opts)
+    };
+    let Ok(query) = query else {
         return (0, Vec::new());
     };
     let mut out = Vec::new();
@@ -150,8 +171,34 @@ pub fn find_matches(session: &SessionRef) -> (usize, Vec<(usize, usize, usize)>)
     (out.len(), out)
 }
 
-fn jump_to_match(session: &SessionRef) {
-    let (_, matches) = find_matches(session);
+fn find_chip(session: SessionRef, label: &str, on: bool) -> View {
+    let th = theme();
+    let s = session.clone();
+    let kind = label.to_string();
+    Box(Modifier::new()
+        .padding(Dp(4.0))
+        .clip_rounded(Dp(4.0))
+        .background(if on {
+            th.secondary_container
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(Dp(1.0), th.outline_variant, Dp(4.0))
+        .on_click(move || {
+            match kind.as_str() {
+                "Aa" => s.find_case.update(|v| *v = !*v),
+                ".*" => s.find_regex.update(|v| *v = !*v),
+                _ => s.find_word.update(|v| *v = !*v),
+            }
+        }))
+    .child(
+        Text(label.to_string())
+            .size(Sp(10.0))
+            .color(if on { th.on_surface } else { th.on_surface_variant }),
+    )
+}
+
+fn jump_to_match(session: &SessionRef) {    let (_, matches) = find_matches(session);
     if matches.is_empty() {
         return;
     }
