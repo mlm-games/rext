@@ -455,9 +455,9 @@ fn search_mode_toggles(session: SessionRef) -> View {
     ))
 }
 
-/// Ctrl+Shift+F mode: live project hits, grouped by file. Enter jumps to
-/// the match; the query doubles as the search text (session.search_query
-/// mirrors palette_query in this mode).
+/// Ctrl+Shift+F mode: live project hits, grouped by file. Enter opens the
+/// results tab (Zed confirm focuses the results editor); hits jump to the
+/// exact match column (Zed excerpt navigation), not column 0.
 fn build_search_items(session: &SessionRef, q: &str) -> Vec<Item> {
     session.search_query.set(q.to_string());
     if q.is_empty() {
@@ -477,6 +477,12 @@ fn build_search_items(session: &SessionRef, q: &str) -> Vec<Item> {
             }),
         });
     }
+    let to_col = |line: &str, b: usize| {
+        line.as_bytes()[..b.min(line.len())]
+            .iter()
+            .filter(|&&c| (c & 0xC0) != 0x80)
+            .count()
+    };
     let mut last_path: Option<std::path::PathBuf> = None;
     for h in hits.into_iter().take(200) {
         if last_path.as_ref() != Some(&h.path) {
@@ -486,28 +492,31 @@ fn build_search_items(session: &SessionRef, q: &str) -> Vec<Item> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| h.path.display().to_string());
             let path = h.path.clone();
-            let row = h.row;
             items.push(Item {
                 label: format!("{rel}"),
                 detail: String::new(),
                 run: Rc::new(move |s| {
                     s.open_file(&path);
-                    s.jump_to_active(rext_core::Point { row, column: 0 });
                 }),
             });
             last_path = Some(h.path.clone());
         }
-        let path = h.path.clone();
-        let row = h.row;
-        let preview = h.preview.clone();
-        items.push(Item {
-            label: format!("  {}: {}", row + 1, preview),
-            detail: String::new(),
-            run: Rc::new(move |s| {
-                s.open_file(&path);
-                s.jump_to_active(rext_core::Point { row, column: 0 });
-            }),
-        });
+        // One row per match range (Zed match_ranges): the column lands on
+        // the match start, converted from bytes to char cols.
+        for r in h.ranges.clone() {
+            let path = h.path.clone();
+            let row = h.row;
+            let preview = h.preview.clone();
+            let col = to_col(&h.preview, r.start);
+            items.push(Item {
+                label: format!("  {}: {}", row + 1, preview),
+                detail: String::new(),
+                run: Rc::new(move |s| {
+                    s.open_file(&path);
+                    s.jump_to_active(rext_core::Point { row, column: col });
+                }),
+            });
+        }
     }
     items
 }
