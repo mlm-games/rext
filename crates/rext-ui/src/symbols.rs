@@ -151,8 +151,17 @@ pub fn StatusChip(label: impl Into<String>, bg: repose_core::Color, fg: repose_c
 }
 
 pub fn tip_box(key: String, text: impl Into<String>, content: View) -> View {
+    tip_box_mod(key, text, Modifier::new(), content)
+}
+
+pub fn tip_box_mod(
+    key: String,
+    text: impl Into<String>,
+    modifier: Modifier,
+    content: View,
+) -> View {
     let state = remember_with_key(key, TooltipState::new);
-    TooltipBox(text, state.clone(), Modifier::new(), content, TooltipConfig::default())
+    TooltipBox(text, state.clone(), modifier, content, TooltipConfig::default())
 }
 
 pub fn labeled_toggle(

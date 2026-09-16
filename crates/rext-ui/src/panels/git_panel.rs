@@ -25,7 +25,7 @@ use repose_ui::textfield::{BasicTextField, TextFieldConfig, TextFieldState};
 use repose_ui::*;
 
 use crate::session::{GitGroup, GitSection, GitSort, SessionRef};
-use crate::symbols::{CompactIconActionWithKey, MutedIcon, Symbols, labeled_toggle, tip_box};
+use crate::symbols::{CompactIconActionWithKey, MutedIcon, Symbols, labeled_toggle, tip_box, tip_box_mod};
 
 #[derive(Clone)]
 struct Row {
@@ -529,8 +529,12 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {
         }
         RowKind::Empty(section) => Row(Modifier::new()
             .fill_max_width()
-            .height(Dp(22.0))
-            .padding(Dp(8.0)))
+            .padding_values(repose_core::PaddingValues {
+                left: Dp(30.0),
+                right: Dp(8.0),
+                top: Dp(4.0),
+                bottom: Dp(4.0),
+            }))
         .child(
             Text(if section == GitSection::Staged {
                 "No staged changes".to_string()
@@ -538,9 +542,7 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {
                 "No unstaged changes".to_string()
             })
             .size(Sp(11.0))
-            .color(th.on_surface_variant)
-            .single_line()
-            .overflow_clip(),
+            .color(th.on_surface_variant),
         ),
         RowKind::DirHeader(dir, _) => Row(Modifier::new()
             .fill_max_width()
@@ -941,7 +943,7 @@ fn footer(
     .child((
         Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
             MutedIcon(Symbols::branch, 13.0),
-            tip_box(
+            tip_box_mod(
                 format!("git_head_{branch}"),
                 format!(
                     "{branch} {sha} ↑{ahead} ↓{behind}\n{msg}",
@@ -950,12 +952,12 @@ fn footer(
                     behind = head.behind,
                     msg = head.message.clone().unwrap_or_default()
                 ),
+                Modifier::new().flex_grow(1.0).align_self(AlignSelf::CENTER),
                 Text(branch.clone())
                     .size(Sp(11.0))
                     .color(th.on_surface_variant)
                     .single_line()
-                    .overflow_clip()
-                    .modifier(Modifier::new().flex_grow(1.0)),
+                    .overflow_clip(),
             ),
             remote_split_button(
                 session.clone(),
