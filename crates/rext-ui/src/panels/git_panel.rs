@@ -351,6 +351,8 @@ pub fn GitPanel(session: SessionRef) -> View {
                 Text(format!("stash@{{{}}}: {}", idx, short_msg(&st.message, 42)))
                     .size(Sp(11.5))
                     .color(th.on_surface_variant)
+                    .single_line()
+                    .overflow_clip()
                     .modifier(Modifier::new().flex_grow(1.0)),
                 icon_btn(Symbols::cloud_download, "Pop stash", Rc::new(move || s_pop.git_stash_pop(idx))),
                 icon_btn(Symbols::restore, "Apply stash (keep it)", Rc::new(move || s_apply.git_stash_apply(idx))),
@@ -525,6 +527,8 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {
                 Text(format!("{} ({})", section_title(section), files.len()))
                     .size(Sp(11.0))
                     .color(th.on_surface_variant)
+                    .single_line()
+                    .overflow_clip()
                     .modifier(Modifier::new().flex_grow(1.0)),
                 {
                     let paths: Vec<PathBuf> = files.iter().map(|e| e.path.clone()).collect();
@@ -572,7 +576,9 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {
                 "No unstaged changes".to_string()
             })
             .size(Sp(11.0))
-            .color(th.on_surface_variant),
+            .color(th.on_surface_variant)
+            .single_line()
+            .overflow_clip(),
         ),
         RowKind::DirHeader(dir, _) => Row(Modifier::new()
             .fill_max_width()
@@ -583,7 +589,9 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {
         .child(
             Text(dir.display().to_string())
                 .size(Sp(11.0))
-                .color(th.on_surface_variant),
+                .color(th.on_surface_variant)
+                .single_line()
+                .overflow_clip(),
         ),
         RowKind::File(path) => file_row(session.clone(), i, path),
         RowKind::Hunk(path, idx) => hunk_row(session.clone(), i, path, idx),
@@ -659,14 +667,17 @@ fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
             )
         },
         Text(status_letter(&e).to_string()).size(Sp(11.0)).color(status_color(&e, &th)),
-        Column(Modifier::new().flex_grow(1.0)).child((
+        Column(Modifier::new().flex_grow(1.0).overflow(repose_core::Overflow::Clip)).child((
             Text(format!("{name}  {parent}"))
                 .size(Sp(12.0))
-                .color(if e.status.is_deleted() { th.on_surface_variant } else { th.on_surface }),
+                .color(if e.status.is_deleted() { th.on_surface_variant } else { th.on_surface })
+                .single_line()
+                .overflow_clip(),
         )),
         Text(diff_stat_text(stat_add, stat_del))
             .size(Sp(10.5))
-            .color(th.on_surface_variant),
+            .color(th.on_surface_variant)
+            .single_line(),
         Box(Modifier::new()
             .size(Dp(18.0), Dp(18.0))
             .on_click(move || {
@@ -719,7 +730,7 @@ fn hunk_row(session: SessionRef, i: usize, path: PathBuf, idx: usize) -> View {
         } else {
             th.on_surface_variant
         }),
-        Text(label).size(Sp(11.0)).color(th.on_surface_variant).modifier(Modifier::new().flex_grow(1.0)),
+        Text(label).size(Sp(11.0)).color(th.on_surface_variant).single_line().overflow_clip().modifier(Modifier::new().flex_grow(1.0)),
         {
             let s = s_toggle.clone();
             CompactIconActionWithKey(
@@ -816,6 +827,8 @@ fn stash_section(session: SessionRef, rows: Vec<View>) -> View {
             Text(format!("Stash ({})", rows.len()))
                 .size(Sp(11.0))
                 .color(th.on_surface_variant)
+                .single_line()
+                .overflow_clip()
                 .modifier(Modifier::new().flex_grow(1.0)),
             CompactIconActionWithKey(
                 "git_stash_all",
@@ -877,7 +890,6 @@ fn footer(
     let th = theme();
     let branch = head.branch.clone().unwrap_or_else(|| "(no branch)".to_string());
     let sha = head.short_sha.clone().unwrap_or_default();
-    let msg_summary = head.message.clone().unwrap_or_default();
     let ahead = head.ahead;
     let behind = head.behind;
     let s_push = session.clone();
@@ -898,13 +910,19 @@ fn footer(
     .child((
         Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
             MutedIcon(Symbols::sync, 13.0),
-            Text(format!(
-                "{branch} {sha} ↑{ahead} ↓{behind}  {msg}",
-                msg = short_msg(&msg_summary, 36)
-            ))
-            .size(Sp(11.0))
-            .color(th.on_surface_variant)
-            .modifier(Modifier::new().flex_grow(1.0)),
+            tip_box(
+                format!("git_head_{branch}"),
+                format!(
+                    "{branch} {sha} ↑{ahead} ↓{behind}\n{msg}",
+                    msg = head.message.clone().unwrap_or_default()
+                ),
+                Text(format!("{branch} {sha} ↑{ahead} ↓{behind}"))
+                    .size(Sp(11.0))
+                    .color(th.on_surface_variant)
+                    .single_line()
+                    .overflow_clip()
+                    .modifier(Modifier::new().flex_grow(1.0)),
+            ),
             {
                 let s = s_push.clone();
                 CompactIconActionWithKey(

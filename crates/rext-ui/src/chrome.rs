@@ -15,6 +15,8 @@ pub struct EditorChrome {
     pub diff_added: Color,
     pub diff_modified: Color,
     pub diff_deleted: Color,
+    pub diff_added_bg: Color,
+    pub diff_deleted_bg: Color,
     pub syn_keyword: Color,
     pub syn_string: Color,
     pub syn_comment: Color,
@@ -46,6 +48,9 @@ pub fn zed_chrome() -> EditorChrome {
         diff_added: Color::from_rgb(0x98, 0xC3, 0x79),
         diff_modified: Color::from_rgb(0xE5, 0xC0, 0x7B),
         diff_deleted: Color::from_rgb(0xE0, 0x6C, 0x75),
+        // Zed-verbatim translucent hunk washes (text keeps full brightness).
+        diff_added_bg: Color::from_rgba(0x2E, 0x9E, 0x5B, 0x29),
+        diff_deleted_bg: Color::from_rgba(0xE0, 0x6C, 0x75, 0x29),
         syn_keyword: Color::from_rgb(0xC6, 0x78, 0xDD),
         syn_string: Color::from_rgb(0x98, 0xC3, 0x79),
         syn_comment: Color::from_rgb(0x5C, 0x63, 0x70),

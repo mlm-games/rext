@@ -38,7 +38,7 @@ fn default_dock() -> DockState {
                     a: Box::new(DockNode {
                         id: 4,
                         kind: DockKind::Tabs {
-                            tabs: vec![PANEL_EDITOR],
+                            tabs: vec![PANEL_EDITOR, PANEL_SPLIT_DIFF],
                             active: Some(PANEL_EDITOR),
                         },
                     }),
@@ -60,14 +60,15 @@ pub fn EditorShell(session: SessionRef) -> View {
     let th = theme();
     // showcase pattern: remember_with_key -> Rc<RefCell<DockState>>
     let dock = remember_with_key("rext:dock", || RefCell::new(default_dock()));
-    // Palette "Diff: Split View" focuses the Diff tab (bottom node id 5).
+    // Palette "Diff: Split View" focuses the Diff tab (editor node id 4).
     if *session.diff_focus_requested.get() {
         session.diff_focus_requested.set(false);
-        dock.borrow_mut().set_active(5, PANEL_SPLIT_DIFF);
+        dock.borrow_mut().set_active(4, PANEL_SPLIT_DIFF);
     }
     // Lathe Ctrl+Shift+G / palette "Git: ...": left node id 2 switches
     // between the Git and Project tabs.
-    if let Some(git) = session.git_focus_requested.get().clone() {
+    let git_target = session.git_focus_requested.with(|v| v.clone());
+    if let Some(git) = git_target {
         session.git_focus_requested.set(None);
         dock.borrow_mut().set_active(
             2,
