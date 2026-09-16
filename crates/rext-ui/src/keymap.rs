@@ -16,6 +16,13 @@ pub enum AppAction {
     ToggleFind,
     FindNext,
     FindPrev,
+    GoToHunk,
+    GoToPrevHunk,
+    ExpandGap,
+    StageHunk,
+    UnstageHunk,
+    RestoreHunk,
+    OpenExcerpts,
     ToggleGitPanel,
 }
 
@@ -57,7 +64,7 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
                     app: None,
                 });
             }
-            Key::Character('y') | Key::Character('Y') => {
+            Key::Character('y') | Key::Character('Y') if !shift => {
                 return Some(Action {
                     cmd: Cmd::Redo,
                     extend: false,
@@ -114,7 +121,34 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
                     app: Some(AppAction::ToggleGitPanel),
                 });
             }
+            // Zed diff hunk ops (GitDiff context): Alt+Y stage+next,
+            // Alt+Shift+Y unstage+next, Ctrl+Alt+Y toggle staged,
+            // Ctrl+K Ctrl+R is a two-key chord — handled by the panel.
+            // (Ctrl+Y without Alt stays Redo; Alt guard first.)
+            Key::Character('y') | Key::Character('Y') if m.alt => {
+                return Some(Action {
+                    cmd: Cmd::Save,
+                    extend: false,
+                    app: Some(if shift {
+                        AppAction::UnstageHunk
+                    } else {
+                        AppAction::StageHunk
+                    }),
+                });
+            }
             _ => {}
+        }
+    }
+
+    // Zed: Ctrl+Alt+Y stages/unstages the hunk and moves to the next.
+    // (Inside the chord block above, Ctrl+Y = Redo, so handle Alt here.)
+    if chord && m.alt && !shift {
+        if let Key::Character('y') | Key::Character('Y') = ev.key {
+            return Some(Action {
+                cmd: Cmd::Save,
+                extend: false,
+                app: Some(AppAction::StageHunk),
+            });
         }
     }
 
@@ -127,7 +161,8 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
     }
 
     // F3 / Shift+F3: find next/prev (also when find bar focused — the bar
-    // doesn't consume them, so they bubble here).
+    // doesn't consume them, so they bubble here). F8 / Shift+F8: Zed
+    // GoToHunk / GoToPreviousHunk.
     match ev.key {
         Key::F(3) if shift => {
             return Some(Action {
@@ -141,6 +176,27 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
                 cmd: Cmd::Save,
                 extend: false,
                 app: Some(AppAction::FindNext),
+            });
+        }
+        Key::F(8) if shift => {
+            return Some(Action {
+                cmd: Cmd::Save,
+                extend: false,
+                app: Some(AppAction::GoToPrevHunk),
+            });
+        }
+        Key::F(8) => {
+            return Some(Action {
+                cmd: Cmd::Save,
+                extend: false,
+                app: Some(AppAction::GoToHunk),
+            });
+        }
+        Key::Enter if shift && !chord && !m.alt => {
+            return Some(Action {
+                cmd: Cmd::Save,
+                extend: false,
+                app: Some(AppAction::ExpandGap),
             });
         }
         _ => {}

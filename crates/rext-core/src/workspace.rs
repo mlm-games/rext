@@ -202,6 +202,53 @@ impl Workspace {
             }
         }
     }
+
+    /// Run a command against a specific buffer (not the active tab).
+    /// Used by the diff view: edits land in the real file buffer.
+    pub fn exec_on_buffer(&mut self, id: crate::buffer::BufferId, cmd: Cmd, extend: bool) -> bool {
+        match cmd {
+            Cmd::Save => {
+                if let Some(h) = self.buffers.get_mut(&id) {
+                    match h.buffer.save() {
+                        Ok(()) => self.status = "saved".into(),
+                        Err(e) => self.status = format!("save: {e}"),
+                    }
+                    return true;
+                }
+                false
+            }
+            Cmd::ScrollBy { rows } => {
+                if let Some(h) = self.buffers.get_mut(&id) {
+                    let max = h.display.display_row_count(&h.buffer).saturating_sub(1);
+                    h.scroll_row = (h.scroll_row as isize + rows).clamp(0, max as isize) as usize;
+                    return true;
+                }
+                false
+            }
+            Cmd::SetCaret { point, extend } => {
+                if let Some(h) = self.buffers.get_mut(&id) {
+                    h.history.seal();
+                    let point = clamp_point(&h.buffer, point);
+                    if extend {
+                        h.selections.primary_mut().set_head(point, SelectionGoal::None);
+                    } else {
+                        h.selections
+                            .replace_all(&h.buffer, vec![Selection::caret(point)]);
+                    }
+                    h.goal_column = None;
+                    ensure_visible(h, 40);
+                    return true;
+                }
+                false
+            }
+            other => {
+                let Some(h) = self.buffers.get_mut(&id) else {
+                    return false;
+                };
+                exec_on_handle(h, other, extend)
+            }
+        }
+    }
 }
 
 fn exec_on_handle(h: &mut BufferHandle, cmd: Cmd, extend: bool) -> bool {

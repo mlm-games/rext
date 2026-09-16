@@ -252,3 +252,100 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Word-level diff within one hunk (Zed `word_diff_ranges` shape):
+/// tokenize into word/punct/space runs, diff with the same imara engine,
+/// return (base char ranges, work char ranges). Gated like Zed: both sides
+/// non-empty, <=512 bytes, <=8 lines each.
+pub fn word_ranges(base: &str, work: &str) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+    use imara_diff::{Algorithm, Diff, InternedInput};
+    const MAX_LEN: usize = 512;
+    const MAX_LINES: usize = 8;
+    if base.is_empty() || work.is_empty() || base.len() > MAX_LEN || work.len() > MAX_LEN {
+        return (Vec::new(), Vec::new());
+    }
+    if base.lines().count() > MAX_LINES || work.lines().count() > MAX_LINES {
+        return (Vec::new(), Vec::new());
+    }
+    let toks_b = word_tokens(base);
+    let toks_w = word_tokens(work);
+    let mut input: InternedInput<&str> = InternedInput::default();
+    input.update_before(toks_b.iter().copied());
+    input.update_after(toks_w.iter().copied());
+    let diff = Diff::compute(Algorithm::Histogram, &input);
+    // Token index -> char offset.
+    let off_b: Vec<usize> = {
+        let mut v = vec![0usize];
+        let mut o = 0usize;
+        for t in &toks_b {
+            o += t.len();
+            v.push(o);
+        }
+        v
+    };
+    let off_w: Vec<usize> = {
+        let mut v = vec![0usize];
+        let mut o = 0usize;
+        for t in &toks_w {
+            o += t.len();
+            v.push(o);
+        }
+        v
+    };
+    let mut rb: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut rw: Vec<std::ops::Range<usize>> = Vec::new();
+    for h in diff.hunks() {
+        let s0 = *off_b.get(h.before.start as usize).unwrap_or(&base.len());
+        let e0 = *off_b.get(h.before.end as usize).unwrap_or(&base.len());
+        let s1 = *off_w.get(h.after.start as usize).unwrap_or(&work.len());
+        let e1 = *off_w.get(h.after.end as usize).unwrap_or(&work.len());
+        if s0 < e0 {
+            if let Some(last) = rb.last_mut() {
+                if last.end >= s0 {
+                    last.end = e0;
+                    continue;
+                }
+            }
+            rb.push(s0..e0);
+        }
+        if s1 < e1 {
+            if let Some(last) = rw.last_mut() {
+                if last.end >= s1 {
+                    last.end = e1;
+                    continue;
+                }
+            }
+            rw.push(s1..e1);
+        }
+    }
+    (rb, rw)
+}
+
+fn word_tokens(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut prev_kind = 3u8;
+    let mut prev_char = '\0';
+    let kind_of = |c: char| {
+        if c.is_whitespace() {
+            0u8
+        } else if c.is_alphanumeric() || c == '_' {
+            1u8
+        } else {
+            2u8
+        }
+    };
+    for (i, c) in s.char_indices() {
+        let k = kind_of(c);
+        if i > 0 && (k != prev_kind || (k == 2 && c != prev_char)) {
+            out.push(&s[start..i]);
+            start = i;
+        }
+        prev_kind = k;
+        prev_char = c;
+    }
+    if start < s.len() {
+        out.push(&s[start..]);
+    }
+    out
+}

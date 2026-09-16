@@ -268,6 +268,7 @@ pub fn EditorSurface(session: SessionRef) -> View {
                         s_key.dispatch(act.cmd, act.extend);
                         true
                     }
+                    _ => false,
                 }
             }),
         move |scope: &mut DrawScope| {

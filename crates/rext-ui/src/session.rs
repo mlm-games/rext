@@ -15,6 +15,13 @@ pub struct Session {
     pub palette_sel: Mutable<usize>,
     pub palette_search_mode: Mutable<bool>,
     pub diff_focus_requested: Mutable<bool>,
+    /// Diff-tab caret for the unified diff view (Zed excerpt caret):
+    /// (file path, work-buffer row, column). Keystrokes route into the
+    /// real file buffer at the mapped row.
+    pub diff_caret_state: RefCell<Option<(std::path::PathBuf, usize, usize)>>,
+    /// Ctrl+K pressed inside the diff: next Ctrl+R restores the hunk
+    /// (Zed `git::Restore` two-key chord).
+    pub diff_restore_armed: Mutable<bool>,
     /// Lathe Git-panel toggle target: node 2 switches to PANEL_GIT when
     /// true, back to PANEL_FILES when false. Consumed by the shell.
     pub git_focus_requested: Mutable<Option<bool>>,
@@ -386,8 +393,60 @@ impl Session {
 
     /// Copy / Cut / Paste via the platform-registered clipboard fns
     /// (`repose_core::clipboard`). Returns true if model state changed.
-    fn clipboard_cmd(&self, cmd: Cmd) -> bool {
+    /// Cut the selections of a specific buffer (diff-view path).
+    pub fn clipboard_cut(&self, id: rext_core::BufferId) {
         use rext_core::{Edit, Selection};
+        let mut ws = self.ws.borrow_mut();
+        let Some(h) = ws.buffers.get_mut(&id) else { return };
+        let ranges = h.selections.ranges(&h.buffer);
+        let non_empty: Vec<(usize, usize)> =
+            ranges.into_iter().filter(|(a, b)| a != b).collect();
+        if non_empty.is_empty() {
+            return;
+        }
+        let text = non_empty
+            .iter()
+            .map(|(a, b)| h.buffer.slice_chars(*a, *b))
+            .collect::<Vec<_>>()
+            .join("\n");
+        repose_core::clipboard::copy_to_clipboard(&text);
+        repose_core::clipboard::set_primary_selection(&text);
+        let head = h.head();
+        h.history.begin("cut", head);
+        let mut sorted = non_empty;
+        sorted.sort_by(|a, b| b.0.cmp(&a.0));
+        let min_start = sorted.iter().map(|(a, _)| *a).min().unwrap_or(0);
+        for (a, b) in sorted {
+            let t = h.buffer.slice_chars(a, b);
+            h.history.apply(&mut h.buffer, Edit::Delete { at: a, text: t });
+        }
+        let np = h.buffer.point_of(min_start);
+        h.selections
+            .replace_all(&h.buffer, vec![Selection::caret(np)]);
+        h.history.commit(np);
+        h.goal_column = None;
+        ws.status = "cut".into();
+        drop(ws);
+        self.lsp_change(id);
+        self.bump();
+    }
+
+    /// Paste clipboard into a specific buffer at its selections.
+    pub fn clipboard_paste_into(&self, id: rext_core::BufferId) {
+        let Some(text) = repose_core::clipboard::paste_text() else {
+            self.ws.borrow_mut().status = "clipboard empty".into();
+            self.bump();
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.ws.borrow_mut().exec_on_buffer(id, Cmd::Insert(text), false);
+        self.lsp_change(id);
+        self.bump();
+    }
+
+    fn clipboard_cmd(&self, cmd: Cmd) -> bool {        use rext_core::{Edit, Selection};
         let mut ws = self.ws.borrow_mut();
         let Some(h) = ws.active_mut() else {
             return false;
@@ -941,6 +1000,20 @@ impl Session {
         self.bump();
     }
 
+    /// Diff-tab caret (Zed excerpt caret): (file path, work-buffer row, col).
+    pub fn diff_caret(&self) -> Option<(std::path::PathBuf, usize, usize)> {
+        self.diff_caret_state.borrow().clone()
+    }
+
+    pub fn set_diff_caret(&self, caret: Option<(std::path::PathBuf, usize, usize)>) {
+        *self.diff_caret_state.borrow_mut() = caret;
+    }
+
+    /// Focused diff file (Zed move_to_entry): the file the caret is in.
+    pub fn diff_focus_file(&self) -> Option<std::path::PathBuf> {
+        self.diff_caret_state.borrow().as_ref().map(|(p, _, _)| p.clone())
+    }
+
     /// Lathe Ctrl+Shift+G: focus the Git tab (true) or back to Project (false).
     pub fn focus_git_panel(&self, git: bool) {
         self.git_focus_requested.set(Some(git));
@@ -1097,6 +1170,8 @@ pub fn use_session() -> SessionRef {
             palette_sel: Mutable::new(0usize),
             palette_search_mode: Mutable::new(false),
             diff_focus_requested: Mutable::new(false),
+            diff_caret_state: RefCell::new(None),
+            diff_restore_armed: Mutable::new(false),
             git_focus_requested: Mutable::new(None),
             git_panel_shown: Mutable::new(false),
             recent: RefCell::new(Vec::new()),
