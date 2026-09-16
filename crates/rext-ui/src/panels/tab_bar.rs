@@ -66,7 +66,10 @@ pub fn TabBar(session: SessionRef) -> View {
                         .clip_rounded(Dp(4.0)))
                 } else {
                     Box(Modifier::new()
-                        .size(Dp(14.0), Dp(14.0))
+                        .size(Dp(18.0), Dp(18.0))
+                        .align_items(AlignItems::CENTER)
+                        .justify_content(JustifyContent::CENTER)
+                        .clip_rounded(Dp(4.0))
                         .on_click(move || {
                             s_close.ws.borrow_mut().close_tab(i);
                             s_close.bump();
@@ -92,6 +95,8 @@ pub fn TabBar(session: SessionRef) -> View {
                 let s = session.clone();
                 Box(Modifier::new()
                     .size(Dp(layout::TAB_H), Dp(layout::TAB_H))
+                    .align_items(AlignItems::CENTER)
+                    .justify_content(JustifyContent::CENTER)
                     .on_click(move || {
                         use rext_core::Buffer;
                         s.ws.borrow_mut().open_buffer(Buffer::empty());
