@@ -24,6 +24,8 @@ pub struct Session {
     pub diff_restore_armed: Mutable<bool>,
     /// Commit chevron menu open (Zed render_git_commit_menu).
     pub git_commit_menu_open: Mutable<bool>,
+    /// Remote chevron dropup open (Zed render_git_action_menu).
+    pub git_remote_menu_open: Mutable<bool>,
     /// Diff view style (Zed editor.diff_view_style): true = split default.
     pub diff_split: Mutable<bool>,
     /// Split divider ratio (Zed SplitEditorState left_ratio, 0.1–0.9).
@@ -987,6 +989,11 @@ impl Session {
         let res = match op {
             "push" => rext_core::git::push(&root),
             "pull" => rext_core::git::pull(&root),
+            "force-push" => rext_core::git::force_push(&root),
+            "publish" => {
+                let branch = self.git_head.borrow().branch.clone().unwrap_or_default();
+                rext_core::git::push_upstream(&root, &branch)
+            }
             _ => rext_core::git::fetch(&root),
         };
         match res {
@@ -1181,6 +1188,7 @@ pub fn use_session() -> SessionRef {
             diff_caret_state: RefCell::new(None),
             diff_restore_armed: Mutable::new(false),
             git_commit_menu_open: Mutable::new(false),
+            git_remote_menu_open: Mutable::new(false),
             diff_split: Mutable::new(true),
             diff_split_ratio: Mutable::new(0.5),
             diff_pane_w: Mutable::new(800.0),

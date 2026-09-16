@@ -775,6 +775,118 @@ fn view_options_btn(session: SessionRef, group: GitGroup, sort: GitSort, tree: b
 
 
 
+/// Zed remote split-button: state label left (Fetch / Push ↑N / Pull ↓N /
+/// Publish), chevron opens the Fetch / Pull / Push / Publish / Force-push
+/// dropup (Zed `render_git_action_menu`, anchored top-right of the button).
+/// The branch name has flex_grow so the button pins right (Zed
+/// `justify_between` + `flex_shrink_0`).
+fn remote_split_button(
+    session: SessionRef,
+    kind: String,
+    label: String,
+    tip: String,
+    busy: bool,
+) -> View {
+    let th = theme();
+    let open = *session.git_remote_menu_open.get();
+    let s_main = session.clone();
+    let s_chev = session.clone();
+    let s_menu = session.clone();
+    let kind_main = kind.clone();
+    Column(Modifier::new().flex_shrink(0.0)).child((
+        Row(Modifier::new().gap(Dp(0.0)).align_items(AlignItems::CENTER)).child((
+            tip_box(
+                "git_remote_main".to_string(),
+                tip,
+                Box(Modifier::new()
+                    .padding(Dp(6.0))
+                    .clip_rounded(Dp(6.0))
+                    .background(if busy { th.surface_container_high } else { th.primary })
+                    .on_click(move || {
+                        if !busy {
+                            let op = match kind_main.as_str() {
+                                "push" => "push",
+                                "pull" => "pull",
+                                "publish" => "publish",
+                                _ => "fetch",
+                            };
+                            s_main.git_remote(op);
+                        }
+                    }))
+                .child(
+                    Text(if busy { "Syncing…".to_string() } else { label })
+                        .size(Sp(11.5))
+                        .color(if busy { th.on_surface_variant } else { th.on_primary }),
+                ),
+            ),
+            tip_box(
+                "git_remote_menu".to_string(),
+                "Remote actions (Fetch / Pull / Push / Force push)",
+                Box(Modifier::new()
+                    .padding(Dp(6.0))
+                    .clip_rounded(Dp(6.0))
+                    .on_click(move || {
+                        s_chev.git_remote_menu_open.update(|v| *v = !*v);
+                        s_chev.bump();
+                    }))
+                .child(
+                    Icon(if open { Symbols::expand_less } else { Symbols::expand_more })
+                        .size(Sp(14.0))
+                        .color(th.on_surface_variant),
+                ),
+            ),
+        )),
+        if open {
+            remote_dropup(s_menu)
+        } else {
+            Box(Modifier::new())
+        },
+    ))
+}
+
+/// Zed `render_git_action_menu` items, dropup above the button.
+fn remote_dropup(session: SessionRef) -> View {
+    let th = theme();
+    let items: Vec<(&str, &str, &str)> = vec![
+        ("Fetch", "Fetch updates from remote (git fetch)", "fetch"),
+        ("Pull", "Pull (git pull)", "pull"),
+        ("Push", "Push committed changes (git push)", "push"),
+        ("Publish", "Publish branch (git push --set-upstream)", "publish"),
+        ("Force push", "Force push (--force-with-lease)", "force-push"),
+    ];
+    Column(Modifier::new()
+        .clip_rounded(Dp(6.0))
+        .background(th.surface_container_high)
+        .padding(Dp(4.0))
+        .gap(Dp(2.0)))
+    .child(
+        items
+            .into_iter()
+            .map(|(label, tip, op)| {
+                let s = session.clone();
+                let op = op.to_string();
+                tip_box(
+                    format!("git_remote_{op}"),
+                    tip.to_string(),
+                    Box(Modifier::new()
+                        .fill_max_width()
+                        .padding(Dp(6.0))
+                        .clip_rounded(Dp(4.0))
+                        .on_click(move || {
+                            s.git_remote_menu_open.set(false);
+                            s.git_remote(&op);
+                        }))
+                    .child(
+                        Text(label.to_string())
+                            .size(Sp(11.5))
+                            .color(th.on_surface),
+                    ),
+                )
+            })
+            .collect::<Vec<View>>(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn footer(
     session: SessionRef,
@@ -790,20 +902,42 @@ fn footer(
 ) -> View {
     let th = theme();
     let branch = head.branch.clone().unwrap_or_else(|| "(no branch)".to_string());
-    let s_push = session.clone();
-    let s_pull = session.clone();
     let busy = *session.git_remote_busy.get();
     let amend = *session.git_amend.get();
     let s_amend_toggle = s_amend.clone();
     let head_msg = head.message.clone().unwrap_or_default();
 
+    // Zed PanelRepoFooter: branch icon + name left, single remote
+    // split-button pinned right (Fetch when synced, Push ↑N when ahead,
+    // Pull ↓N when behind, Publish with no upstream; chevron opens the
+    // Fetch/Pull/Push/Force-push dropup).
+    let remote_kind = if head.upstream.is_none() {
+        "publish"
+    } else if head.behind > 0 {
+        "pull"
+    } else if head.ahead > 0 {
+        "push"
+    } else {
+        "fetch"
+    };
+    let remote_label = match remote_kind {
+        "push" => format!("Push ↑{}", head.ahead),
+        "pull" => format!("Pull ↓{}", head.behind),
+        "publish" => "Publish".to_string(),
+        _ => "Fetch".to_string(),
+    };
+    let remote_tip = match remote_kind {
+        "push" => "Push committed changes to remote (git push)",
+        "pull" => "Pull (git pull)",
+        "publish" => "Publish branch to remote (git push --set-upstream)",
+        _ => "Fetch updates from remote (git fetch)",
+    };
     Column(Modifier::new()
         .fill_max_width()
         .padding(Dp(8.0))
         .gap(Dp(6.0))
         .background(th.surface_container))
     .child((
-        // Zed PanelRepoFooter: branch icon + name, remote button right.
         Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
             MutedIcon(Symbols::branch, 13.0),
             tip_box(
@@ -822,25 +956,13 @@ fn footer(
                     .overflow_clip()
                     .modifier(Modifier::new().flex_grow(1.0)),
             ),
-            {
-                let s = s_push.clone();
-                CompactIconActionWithKey(
-                    "git_push",
-                    Symbols::push,
-                    if busy { "Pushing…" } else { "Push" },
-                    move || {
-                        if !busy {
-                            s.git_remote("push");
-                        }
-                    },
-                )
-            },
-            {
-                let s = s_pull.clone();
-                CompactIconActionWithKey("git_pull", Symbols::cloud_download, "Pull", move || {
-                    s.git_remote("pull")
-                })
-            },
+            remote_split_button(
+                session.clone(),
+                remote_kind.to_string(),
+                remote_label,
+                remote_tip.to_string(),
+                busy,
+            ),
         )),
         BasicTextField(
             tf,

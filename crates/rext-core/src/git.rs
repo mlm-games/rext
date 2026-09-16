@@ -504,6 +504,14 @@ pub fn push(root: &Path) -> anyhow::Result<String> {
     run_git(root, &["push"])
 }
 
+pub fn push_upstream(root: &Path, branch: &str) -> anyhow::Result<String> {
+    run_git(root, &["push", "--set-upstream", "origin", branch])
+}
+
+pub fn force_push(root: &Path) -> anyhow::Result<String> {
+    run_git(root, &["push", "--force-with-lease"])
+}
+
 pub fn pull(root: &Path) -> anyhow::Result<String> {
     run_git(root, &["pull"])
 }
