@@ -289,9 +289,29 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
             }),
         },
         Item {
-            label: "Diff: Split View (HEAD)".into(),
-            detail: "side-by-side HEAD ↔ working copy".into(),
+            label: "Diff: View Changes".into(),
+            detail: "uncommitted changes (split)".into(),
             run: Rc::new(|s| s.open_split_diff()),
+        },
+        Item {
+            label: "Git: Stash All".into(),
+            detail: "stash incl. untracked".into(),
+            run: Rc::new(|s| s.git_stash_push(rext_core::git::StashKind::All)),
+        },
+        Item {
+            label: "Git: Stash Tracked".into(),
+            detail: String::new(),
+            run: Rc::new(|s| s.git_stash_push(rext_core::git::StashKind::Tracked)),
+        },
+        Item {
+            label: "Git: Stash Staged".into(),
+            detail: String::new(),
+            run: Rc::new(|s| s.git_stash_push(rext_core::git::StashKind::Staged)),
+        },
+        Item {
+            label: "Git: Stash Pop".into(),
+            detail: String::new(),
+            run: Rc::new(|s| s.git_stash_pop(0)),
         },
         Item {
             label: "Tasks: Refresh".into(),

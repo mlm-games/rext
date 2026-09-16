@@ -34,16 +34,16 @@ use crate::chrome::{layout::*, zed_chrome};
 use crate::keymap::{self, AppAction};
 use crate::metrics_cache::{CODE_FAMILY, LineMetricsCache};
 use crate::session::SessionRef;
+use crate::symbols::tip_box;
 
 const CTX: usize = 3;
 
 #[derive(Clone)]
 enum DiffRow {
-    FileHeader(PathBuf),
-    Same { text: String, work_row: usize },
-    Del { text: String, hunk: usize },
+    Same { text: String, work_row: usize, base_row: usize },
+    Del { text: String, hunk: usize, base_row: usize },
     Add { text: String, work_row: usize },
-    Gap { hidden: Vec<(String, usize)> },
+    Gap { hidden: Vec<(String, usize, usize)> },
 }
 
 struct FileDiff {
@@ -65,15 +65,21 @@ fn file_diff(root: &std::path::Path, rel: &PathBuf) -> FileDiff {
     let mut order: Vec<usize> = (0..hunks.len()).collect();
     order.sort_by_key(|&i| hunks[i].buffer_rows.start);
     let mut work_cur = 0usize;
+    let mut base_cur = 0usize;
     for &hi in &order {
         let hunk = &hunks[hi];
         let same_work = work_cur..hunk.buffer_rows.start.min(work.len());
-        let same_list: Vec<(String, usize)> = same_work
-            .filter_map(|r| work.get(r).cloned().map(|t| (t, r)))
+        let same_list: Vec<(String, usize, usize)> = same_work
+            .filter_map(|r| {
+                work.get(r).cloned().map(|t| {
+                    let b = base_cur + (r - work_cur);
+                    (t, r, b)
+                })
+            })
             .collect();
         if same_list.len() > 2 * CTX {
-            for (t, r) in same_list.iter().take(CTX) {
-                rows.push(DiffRow::Same { text: t.clone(), work_row: *r });
+            for (t, r, b) in same_list.iter().take(CTX) {
+                rows.push(DiffRow::Same { text: t.clone(), work_row: *r, base_row: *b });
             }
             rows.push(DiffRow::Gap {
                 hidden: same_list
@@ -83,18 +89,19 @@ fn file_diff(root: &std::path::Path, rel: &PathBuf) -> FileDiff {
                     .cloned()
                     .collect(),
             });
-            for (t, r) in same_list.iter().skip(same_list.len().saturating_sub(CTX)) {
-                rows.push(DiffRow::Same { text: t.clone(), work_row: *r });
+            for (t, r, b) in same_list.iter().skip(same_list.len().saturating_sub(CTX)) {
+                rows.push(DiffRow::Same { text: t.clone(), work_row: *r, base_row: *b });
             }
         } else {
-            for (t, r) in same_list {
-                rows.push(DiffRow::Same { text: t, work_row: r });
+            for (t, r, b) in same_list {
+                rows.push(DiffRow::Same { text: t, work_row: r, base_row: b });
             }
         }
         work_cur = hunk.buffer_rows.end;
+        base_cur = hunk.base_rows.end;
         for r in hunk.base_rows.clone() {
             if let Some(l) = base.get(r) {
-                rows.push(DiffRow::Del { text: l.clone(), hunk: hi });
+                rows.push(DiffRow::Del { text: l.clone(), hunk: hi, base_row: r });
             }
         }
         for r in hunk.buffer_rows.clone() {
@@ -103,20 +110,21 @@ fn file_diff(root: &std::path::Path, rel: &PathBuf) -> FileDiff {
             }
         }
     }
-    let tail: Vec<(String, usize)> = work
+    let base0 = base_cur;
+    let tail: Vec<(String, usize, usize)> = work
         .iter()
         .enumerate()
         .skip(work_cur)
-        .map(|(r, t)| (t.clone(), r))
+        .map(|(r, t)| (t.clone(), r, base0 + (r - work_cur)))
         .collect();
     if tail.len() > CTX {
-        for (t, r) in tail.iter().take(CTX) {
-            rows.push(DiffRow::Same { text: t.clone(), work_row: *r });
+        for (t, r, b) in tail.iter().take(CTX) {
+            rows.push(DiffRow::Same { text: t.clone(), work_row: *r, base_row: *b });
         }
         rows.push(DiffRow::Gap { hidden: tail.iter().skip(CTX).cloned().collect() });
     } else {
-        for (t, r) in tail {
-            rows.push(DiffRow::Same { text: t, work_row: r });
+        for (t, r, b) in tail {
+            rows.push(DiffRow::Same { text: t, work_row: r, base_row: b });
         }
     }
     // Fold the leading head: keep only trailing CTX context lines.
@@ -130,10 +138,10 @@ fn file_diff(root: &std::path::Path, rel: &PathBuf) -> FileDiff {
     }
     if head_same > CTX {
         let rest: Vec<DiffRow> = rows.drain(head_same - CTX..).collect();
-        let hidden: Vec<(String, usize)> = rows
+        let hidden: Vec<(String, usize, usize)> = rows
             .drain(..)
             .filter_map(|r| match r {
-                DiffRow::Same { text, work_row } => Some((text, work_row)),
+                DiffRow::Same { text, work_row, base_row } => Some((text, work_row, base_row)),
                 _ => None,
             })
             .collect();
@@ -168,10 +176,10 @@ fn collect(session: &SessionRef) -> Vec<FileDiff> {
 #[derive(Clone)]
 enum FlatRow {
     FileHeader(PathBuf),
-    Same { text: String, file: usize, work_row: usize },
-    Del { text: String, file: usize, hunk: usize },
+    Same { text: String, file: usize, work_row: usize, base_row: usize },
+    Del { text: String, file: usize, hunk: usize, base_row: usize },
     Add { text: String, file: usize, work_row: usize },
-    Gap { file: usize, gap: usize, hidden: Vec<(String, usize)> },
+    Gap { file: usize, gap: usize, hidden: Vec<(String, usize, usize)> },
 }
 
 fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<FlatRow> {
@@ -183,49 +191,27 @@ fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<Flat
             match r {
                 DiffRow::Gap { hidden } => {
                     if expanded.contains(&(f.path.clone(), gap_idx)) {
-                        for (t, wr) in hidden {
-                            out.push(FlatRow::Same { text: t.clone(), file: fi, work_row: *wr });
+                        for (t, wr, br) in hidden {
+                            out.push(FlatRow::Same { text: t.clone(), file: fi, work_row: *wr, base_row: *br });
                         }
                     } else {
                         out.push(FlatRow::Gap { file: fi, gap: gap_idx, hidden: hidden.clone() });
                     }
                     gap_idx += 1;
                 }
-                DiffRow::Same { text, work_row } => {
-                    out.push(FlatRow::Same { text: text.clone(), file: fi, work_row: *work_row })
+                DiffRow::Same { text, work_row, base_row } => {
+                    out.push(FlatRow::Same { text: text.clone(), file: fi, work_row: *work_row, base_row: *base_row })
                 }
-                DiffRow::Del { text, hunk } => {
-                    out.push(FlatRow::Del { text: text.clone(), file: fi, hunk: *hunk })
+                DiffRow::Del { text, hunk, base_row } => {
+                    out.push(FlatRow::Del { text: text.clone(), file: fi, hunk: *hunk, base_row: *base_row })
                 }
                 DiffRow::Add { text, work_row } => {
                     out.push(FlatRow::Add { text: text.clone(), file: fi, work_row: *work_row })
                 }
-                DiffRow::FileHeader(_) => {}
             }
         }
     }
     out
-}
-
-/// First flat row at/after `start` that begins hunk `hunk_idx` in `file`.
-fn hunk_flat_row(flat: &[FlatRow], file: usize, hunk_idx: usize, files: &[FileDiff]) -> Option<usize> {
-    let hunk = files.get(file)?.hunks.get(hunk_idx)?;
-    // Anchor: first Del row of this hunk, else first Add row.
-    for (i, r) in flat.iter().enumerate() {
-        match r {
-            FlatRow::Del { file: f, hunk: h, .. } if *f == file && *h == hunk_idx => return Some(i),
-            FlatRow::Add { file: f, work_row, .. }
-                if *f == file && hunk.buffer_rows.contains(work_row) =>
-            {
-                // Only accept if this hunk has no Del rows (pure add).
-                if hunk.base_rows.is_empty() {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Hunk index + file for the flat row (Del/Add rows carry it; Same rows
@@ -278,6 +264,8 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
         remember_with_key("rext:udiff_sel", || RefCell::new(None));
 
     let page_rows = 24usize;
+    let split = *session.diff_split.get();
+    let s_toggle = session.clone();
     let header = Row(Modifier::new()
         .fill_max_width()
         .height(Dp(28.0))
@@ -285,13 +273,51 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
         .gap(Dp(8.0))
         .align_items(AlignItems::CENTER))
     .child((
-        Text(format!("{} files — unified diff", files.len()))
+        Text(format!("{} files", files.len()))
             .size(Sp(11.0))
             .color(th.on_surface_variant),
         Spacer(),
-        Text("uncommitted changes".to_string())
-            .size(Sp(11.0))
-            .color(th.on_surface_variant),
+        // Zed DiffStyleControls: Split / Unified toggle.
+        {
+            let s = s_toggle.clone();
+            tip_box(
+                "diff_style_split".to_string(),
+                "Split view (HEAD ↔ working copy)",
+                Box(Modifier::new()
+                    .padding(Dp(4.0))
+                    .clip_rounded(Dp(4.0))
+                    .background(if split { th.secondary_container } else { Color::TRANSPARENT })
+                    .on_click(move || {
+                        s.diff_split.set(true);
+                        s.bump();
+                    }))
+                .child(
+                    Text("Split".to_string())
+                        .size(Sp(10.5))
+                        .color(if split { th.on_surface } else { th.on_surface_variant }),
+                ),
+            )
+        },
+        {
+            let s = s_toggle.clone();
+            tip_box(
+                "diff_style_unified".to_string(),
+                "Unified view",
+                Box(Modifier::new()
+                    .padding(Dp(4.0))
+                    .clip_rounded(Dp(4.0))
+                    .background(if !split { th.secondary_container } else { Color::TRANSPARENT })
+                    .on_click(move || {
+                        s.diff_split.set(false);
+                        s.bump();
+                    }))
+                .child(
+                    Text("Unified".to_string())
+                        .size(Sp(10.5))
+                        .color(if !split { th.on_surface } else { th.on_surface_variant }),
+                ),
+            )
+        },
     ));
 
     let f_paint = files.clone();
@@ -320,13 +346,14 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
     let sel_key = diff_sel.clone();
 
     // Map a flat row + x offset to (file, work row, column).
+    // `x_shift` moves into the right pane in split mode (0 = unified).
     let hit_for = {
         let m_hit2 = m_hit_down.clone();
-        move |f_hit: &Rc<Vec<FileDiff>>, e_hit: &RefCell<HashSet<(PathBuf, usize)>>, s_hit: &Cell<usize>, x: f32, y: f32| -> Option<(usize, usize, usize)> {
+        move |f_hit: &Rc<Vec<FileDiff>>, e_hit: &RefCell<HashSet<(PathBuf, usize)>>, s_hit: &Cell<usize>, x: f32, y: f32, x_shift: f32| -> Option<(usize, usize, usize)> {
             let flat = flatten(f_hit, &e_hit.borrow());
             let row = (y / LINE_H) as usize + s_hit.get();
             let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
-            let local_x = (x - gutter_w - TEXT_PAD).max(0.0);
+            let local_x = (x - x_shift - gutter_w - TEXT_PAD).max(0.0);
             match flat.get(row) {
                 Some(FlatRow::Same { text, file, work_row, .. })
                 | Some(FlatRow::Add { text, file, work_row, .. }) => {
@@ -339,6 +366,14 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
             }
         }
     };
+    // Divider drag state (Zed SplitEditorState ratio 0.1–0.9).
+    let drag: Rc<Cell<bool>> = remember_with_key("rext:diff_divdrag", || Cell::new(false));
+    let last_x: Rc<Cell<f32>> = remember_with_key("rext:diff_divx", || Cell::new(0.0));
+    let drag_down = drag.clone();
+    let last_down = last_x.clone();
+    let drag_move = drag.clone();
+    let last_move = last_x.clone();
+    let drag_up = drag;
 
     let body = Canvas(
         Modifier::new()
@@ -358,13 +393,44 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                 if !matches!(ev.event, PointerEventKind::Down(PointerButton::Primary)) {
                     return;
                 }
+                // Split divider drag (Zed split-resize-handle).
+                let split_mode = *s_open_down.diff_split.get();
+                let div_x = s_open_down.diff_pane_w.with(|v| *v) * split_ratio(&s_open_down);
+                if split_mode && (ev.position.x - div_x).abs() < 6.0 {
+                    drag_down.set(true);
+                    last_down.set(ev.position.x);
+                    ev.consume();
+                    return;
+                }
+                let x_shift = if split_mode { div_x + DIV_W } else { 0.0 };
+                // In split mode the left pane is read-only base text; clicks
+                // left of the divider only expand gaps / open file headers.
+                if split_mode && ev.position.x < div_x - 6.0 {
+                    let flat = flatten(&f_down, &e_down.borrow());
+                    let row = (ev.position.y / LINE_H) as usize + s_down.get();
+                    match flat.get(row).cloned() {
+                        Some(FlatRow::Gap { file, gap, .. }) => {
+                            let key = f_down[file].path.clone();
+                            e_down.borrow_mut().insert((key, gap));
+                            repose_core::request_frame();
+                            ev.consume();
+                        }
+                        Some(FlatRow::FileHeader(path)) => {
+                            let root = s_open_down.ws.borrow().root.clone();
+                            s_open_down.open_file(&root.join(&path));
+                            ev.consume();
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 let flat = flatten(&f_down, &e_down.borrow());
                 // Hunk control buttons live in the gutter gutter zone.
                 let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
-                if ev.position.x < gutter_w {
+                if ev.position.x - x_shift < gutter_w {
                     let row = (ev.position.y / LINE_H) as usize + s_down.get();
                     if let Some((file, hi)) = hunk_at(&f_down, &flat, row) {
-                        hunk_button_click(&s_open_down, &f_down, file, hi, ev.position.x);
+                        hunk_button_click(&s_open_down, &f_down, file, hi, ev.position.x - x_shift);
                         return;
                     }
                 }
@@ -383,7 +449,7 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                     }
                     _ => {
                         // Caret into the working-copy text (Zed excerpt caret).
-                        if let Some((file, work_row, col)) = hit_for(&f_down, &e_down, &s_down, ev.position.x, ev.position.y) {
+                        if let Some((file, work_row, col)) = hit_for(&f_down, &e_down, &s_down, ev.position.x, ev.position.y, x_shift) {
                             let path = f_down[file].path.clone();
                             s_open_down.set_diff_caret(Some((path.clone(), work_row, col)));
                             // Mirror into the real buffer selection.
@@ -409,13 +475,26 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                 }
             })
             .on_pointer_move(move |ev: PointerEvent| {
+                // Divider drag resizes panes (Zed SplitEditorState).
+                if drag_move.get() {
+                    let w = s_open_move.diff_pane_w.with(|v| *v).max(1.0);
+                    let dx = ev.position.x - last_move.get();
+                    last_move.set(ev.position.x);
+                    let r = (split_ratio(&s_open_move) + dx / w).clamp(0.1, 0.9);
+                    s_open_move.diff_split_ratio.set(r);
+                    repose_core::request_frame();
+                    return;
+                }
                 // Drag-select in flat space; mirror head into real buffer.
                 let sel = sel_move.borrow().clone();
                 let Some((anchor, _)) = sel else { return };
+                let split_mode = *s_open_move.diff_split.get();
+                let div_x = s_open_move.diff_pane_w.with(|v| *v) * split_ratio(&s_open_move);
+                let x_shift = if split_mode { div_x + DIV_W } else { 0.0 };
                 let flat = flatten(&f_move, &e_move.borrow());
                 let row = ((ev.position.y / LINE_H) as usize + s_move.get()).min(flat.len().saturating_sub(1));
                 let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
-                let local_x = (ev.position.x - gutter_w - TEXT_PAD).max(0.0);
+                let local_x = (ev.position.x - x_shift - gutter_w - TEXT_PAD).max(0.0);
                 let (text, file, work_row) = match flat.get(row) {
                     Some(FlatRow::Same { text, file, work_row, .. }) => (text.clone(), *file, *work_row),
                     Some(FlatRow::Add { text, file, work_row, .. }) => (text.clone(), *file, *work_row),
@@ -431,25 +510,48 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                 s_open_move.set_diff_caret(Some((path.clone(), work_row, col)));
                 place_real_caret(&s_open_move, &path, work_row, col, true);
             })
+            .on_pointer_up(move |_ev: PointerEvent| {
+                drag_up.set(false);
+            })
             .on_key_event(move |ev: KeyEvent| {
                 diff_key(&s_key, &f_key, &e_key, &s_key2, &sel_key, page_rows, &ev)
             }),
         move |scope: &mut DrawScope| {
             let flat = flatten(&f_paint, &e_paint.borrow());
-            paint_unified(
-                scope,
-                &sess_paint,
-                &f_paint,
-                &flat,
-                &chrome,
-                s_paint.get(),
-                &sel_paint.borrow().clone(),
-                &mut m_paint.borrow_mut(),
-            );
+            if *sess_paint.diff_split.get() {
+                paint_split(
+                    scope,
+                    &sess_paint,
+                    &f_paint,
+                    &flat,
+                    &chrome,
+                    s_paint.get(),
+                    &sel_paint.borrow().clone(),
+                    &mut m_paint.borrow_mut(),
+                    split_ratio(&sess_paint),
+                    &sess_paint,
+                );
+            } else {
+                paint_unified(
+                    scope,
+                    &sess_paint,
+                    &f_paint,
+                    &flat,
+                    &chrome,
+                    s_paint.get(),
+                    &sel_paint.borrow().clone(),
+                    &mut m_paint.borrow_mut(),
+                );
+            }
         },
     );
 
     Column(Modifier::new().fill_max_size()).child((header, body))
+}
+
+/// Split ratio 0.1–0.9 (Zed SplitEditorState clamp), persisted on session.
+fn split_ratio(session: &SessionRef) -> f32 {
+    session.diff_split_ratio.with(|v| *v).clamp(0.1, 0.9)
 }
 
 /// Flat char offset of (flat row, col): rows joined with \n.
@@ -1155,6 +1257,195 @@ fn paint_unified(
     );
 }
 
+/// Divider width between split panes (Zed 1px line + 8px handle).
+const DIV_W: f32 = 9.0;
+
+/// Right-pane visible text for selection offsets (Zed RHS hides deleted
+/// hunks: Del slots are empty, marked by a gutter pill instead).
+fn rhs_text(r: &FlatRow) -> String {
+    match r {
+        FlatRow::FileHeader(p) => p.display().to_string(),
+        FlatRow::Same { text, .. } => text.clone(),
+        FlatRow::Add { text, .. } => text.clone(),
+        FlatRow::Del { .. } => String::new(),
+        FlatRow::Gap { hidden, .. } => format!("{} unchanged lines", hidden.len()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_split(
+    scope: &mut DrawScope,
+    session: &SessionRef,
+    files: &[FileDiff],
+    rows: &[FlatRow],
+    chrome: &crate::chrome::EditorChrome,
+    scroll: usize,
+    diff_sel: &Option<(usize, usize)>,
+    cache: &mut LineMetricsCache,
+    ratio: f32,
+    pane_session: &SessionRef,
+) {
+    let th = theme();
+    let w = scope.size.width;
+    let h = scope.size.height;
+    pane_session.diff_pane_w.set(w);
+    let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
+    let left_w = (w * ratio).clamp(80.0, (w - 80.0).max(80.0));
+    let right_x = left_w + DIV_W;
+    let l_text_x = gutter_w + TEXT_PAD;
+    let r_gutter_x = right_x;
+    let r_text_x = right_x + gutter_w + TEXT_PAD;
+    let baseline = (LINE_H - FONT_PX) * 0.5;
+    let visible = (h / LINE_H).ceil() as usize + 1;
+
+    // Pane backgrounds + gutters.
+    scope.draw_rect(Rect { x: 0.0, y: 0.0, w: left_w, h }, chrome.editor_bg, Px(0.0));
+    scope.draw_rect(Rect { x: 0.0, y: 0.0, w: gutter_w, h }, chrome.gutter_bg, Px(0.0));
+    scope.draw_rect(Rect { x: right_x, y: 0.0, w: gutter_w, h }, chrome.gutter_bg, Px(0.0));
+    // Divider line (Zed split-resize-handle).
+    scope.draw_rect(Rect { x: left_w, y: 0.0, w: 1.0, h }, chrome.border, Px(0.0));
+
+    let caret = session.diff_caret();
+    // Right-pane offsets for selection paint.
+    let mut row_off = 0usize;
+    let mut offsets: Vec<usize> = Vec::with_capacity(rows.len());
+    for r in rows {
+        offsets.push(row_off);
+        row_off += rhs_text(r).chars().count() + 1;
+    }
+
+    // Track Del runs for the RHS pill (Zed zero-height deleted marker).
+    let mut prev_del_hunk: Option<(usize, usize)> = None;
+
+    for (i, row) in rows.iter().skip(scroll).take(visible).enumerate() {
+        let flat_idx = scroll + i;
+        let y = i as f32 * LINE_H;
+        match row {
+            FlatRow::FileHeader(path) => {
+                prev_del_hunk = None;
+                scope.draw_rect(Rect { x: 0.0, y, w, h: LINE_H }, th.surface_container_high, Px(0.0));
+                scope.draw_text(
+                    path.display().to_string(),
+                    Vec2 { x: l_text_x, y: y + baseline },
+                    th.on_surface,
+                    Px(FONT_PX * 0.9),
+                );
+            }
+            FlatRow::Gap { hidden, .. } => {
+                prev_del_hunk = None;
+                let label = format!("{} unchanged lines — click to expand", hidden.len());
+                scope.draw_text(label.clone(), Vec2 { x: l_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
+                scope.draw_text(label, Vec2 { x: r_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
+            }
+            FlatRow::Same { text, base_row, work_row, .. } => {
+                prev_del_hunk = None;
+                // Left: base line number + text.
+                scope.draw_text(
+                    format!("{}", base_row + 1),
+                    Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline },
+                    chrome.gutter_fg,
+                    Px(FONT_PX * 0.85),
+                );
+                scope.draw_text_with_family(text.clone(), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                // Right: work number + sign + text + caret/selection.
+                scope.draw_text(
+                    format!("{}", work_row + 1),
+                    Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline },
+                    chrome.gutter_fg,
+                    Px(FONT_PX * 0.85),
+                );
+                paint_rhs_text(scope, session, files, row, flat_idx, text, r_text_x, y + baseline, chrome, scroll, diff_sel, cache, &offsets, &caret);
+            }
+            FlatRow::Del { text, file, hunk, base_row, .. } => {
+                let first = prev_del_hunk != Some((*file, *hunk));
+                prev_del_hunk = Some((*file, *hunk));
+                // Left: base number, deleted wash + text, hunk controls.
+                scope.draw_rect(Rect { x: gutter_w, y, w: (left_w - gutter_w).max(0.0), h: LINE_H }, chrome.diff_deleted_bg, Px(0.0));
+                scope.draw_rect(Rect { x: gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_deleted, Px(0.0));
+                scope.draw_text(format!("{}", base_row + 1), Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline }, chrome.diff_deleted, Px(FONT_PX * 0.85));
+                paint_word_diffs(scope, session, files, *file, *hunk, text, l_text_x, y + baseline, chrome);
+                if !text.is_empty() {
+                    scope.draw_text_with_family(text.clone(), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                }
+                paint_hunk_controls(scope, files, *file, *hunk, y, chrome);
+                // Right: Zed hides deleted text; pill marker on first row.
+                if first {
+                    scope.draw_rect(
+                        Rect { x: r_gutter_x + 2.0, y: y + LINE_H / 2.0 - 3.0, w: 12.0, h: 6.0 },
+                        chrome.diff_deleted,
+                        Px(3.0),
+                    );
+                }
+            }
+            FlatRow::Add { text, work_row, .. } => {
+                prev_del_hunk = None;
+                // Right: work number, added wash + highlights + text + caret.
+                scope.draw_rect(Rect { x: right_x + gutter_w, y, w: (w - right_x - gutter_w).max(0.0), h: LINE_H }, chrome.diff_added_bg, Px(0.0));
+                scope.draw_rect(Rect { x: right_x + gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_added, Px(0.0));
+                scope.draw_text(format!("{}", work_row + 1), Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
+                scope.draw_text("+".to_string(), Vec2 { x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
+                if let FlatRow::Add { file, work_row, .. } = row {
+                    paint_word_for_add(scope, session, files, *file, *work_row, text, r_text_x, y + baseline, chrome);
+                }
+                paint_rhs_text(scope, session, files, row, flat_idx, text, r_text_x, y + baseline, chrome, scroll, diff_sel, cache, &offsets, &caret);
+            }
+        }
+    }
+
+    scope.draw_rect(Rect { x: right_x + gutter_w, y: 0.0, w: 1.0, h }, chrome.border, Px(0.0));
+}
+
+/// Right-pane text + selection + caret for one row (shared by Same/Add).
+#[allow(clippy::too_many_arguments)]
+fn paint_rhs_text(
+    scope: &mut DrawScope,
+    session: &SessionRef,
+    files: &[FileDiff],
+    row: &FlatRow,
+    flat_idx: usize,
+    text: &str,
+    text_x: f32,
+    baseline_y: f32,
+    chrome: &crate::chrome::EditorChrome,
+    _scroll: usize,
+    diff_sel: &Option<(usize, usize)>,
+    cache: &mut LineMetricsCache,
+    offsets: &[usize],
+    caret: &Option<(PathBuf, usize, usize)>,
+) {
+    let y = baseline_y - (LINE_H - FONT_PX) * 0.5;
+    if let Some((a, b)) = *diff_sel {
+        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let start = offsets.get(flat_idx).copied().unwrap_or(0);
+        let len = text.chars().count();
+        let s = lo.saturating_sub(start).min(len);
+        let e = hi.saturating_sub(start).min(len);
+        if s < e {
+            let m = cache.metrics(2, flat_idx, text, FONT_PX);
+            let x0 = text_x + LineMetricsCache::x_for_col(m, s);
+            let x1 = text_x + LineMetricsCache::x_for_col(m, e);
+            scope.draw_rect(Rect { x: x0, y, w: (x1 - x0).max(2.0), h: LINE_H }, chrome.selection, Px(0.0));
+        }
+    }
+    if !text.is_empty() {
+        scope.draw_text_with_family(text.to_string(), Vec2 { x: text_x, y: baseline_y }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+    }
+    if let Some((cp, cw, cc)) = caret {
+        let here = match row {
+            FlatRow::Same { file, work_row, .. } | FlatRow::Add { file, work_row, .. } => {
+                files[*file].path == *cp && *work_row == *cw
+            }
+            _ => false,
+        };
+        if here {
+            let m = cache.metrics(2, flat_idx, text, FONT_PX);
+            let cx = text_x + LineMetricsCache::x_for_col(m, (*cc).min(text.chars().count()));
+            scope.draw_rect(Rect { x: cx, y: y + 2.0, w: 2.0, h: LINE_H - 4.0 }, chrome.caret, Px(0.0));
+        }
+    }
+    let _ = session;
+}
+
 /// Word highlights for a Del row: per-row diff against the work row at
 /// the same hunk-relative index (Zed highlights word diffs; modified
 /// hunks only — the caller gates on kind).
@@ -1175,7 +1466,7 @@ fn paint_word_diffs(
         return;
     }
     let del_rows: Vec<String> = f.rows.iter().filter_map(|r| match r {
-        DiffRow::Del { text, hunk } if *hunk == hi => Some(text.clone()),
+        DiffRow::Del { text, hunk, .. } if *hunk == hi => Some(text.clone()),
         _ => None,
     }).collect();
     let add_rows: Vec<String> = f.rows.iter().filter_map(|r| match r {
@@ -1212,7 +1503,7 @@ fn paint_word_for_add(
         _ => None,
     }).position(|t| t == *text).unwrap_or(0);
     let base_row = f.rows.iter().filter_map(|r| match r {
-        DiffRow::Del { text: t, hunk } if *hunk == hi => Some(t.clone()),
+        DiffRow::Del { text: t, hunk, .. } if *hunk == hi => Some(t.clone()),
         _ => None,
     }).nth(idx).unwrap_or_default();
     let (_, row_ranges) = rext_core::word_ranges(&base_row, text);
@@ -1276,12 +1567,12 @@ mod tests {
         vec![FileDiff {
             path: PathBuf::from("f.txt"),
             rows: vec![
-                DiffRow::Same { text: "alpha".into(), work_row: 0 },
-                DiffRow::Del { text: "beta".into(), hunk: 0 },
+                DiffRow::Same { text: "alpha".into(), work_row: 0, base_row: 0 },
+                DiffRow::Del { text: "beta".into(), hunk: 0, base_row: 1 },
                 DiffRow::Add { text: "BETA".into(), work_row: 1 },
-                DiffRow::Same { text: "gamma".into(), work_row: 2 },
-                DiffRow::Gap { hidden: vec![("delta".into(), 3), ("eps".into(), 4)] },
-                DiffRow::Same { text: "zeta".into(), work_row: 5 },
+                DiffRow::Same { text: "gamma".into(), work_row: 2, base_row: 2 },
+                DiffRow::Gap { hidden: vec![("delta".into(), 3, 3), ("eps".into(), 4, 4)] },
+                DiffRow::Same { text: "zeta".into(), work_row: 5, base_row: 5 },
             ],
             hunks: vec![rext_core::DiffHunk {
                 buffer_rows: 1..2,

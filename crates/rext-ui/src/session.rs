@@ -22,6 +22,14 @@ pub struct Session {
     /// Ctrl+K pressed inside the diff: next Ctrl+R restores the hunk
     /// (Zed `git::Restore` two-key chord).
     pub diff_restore_armed: Mutable<bool>,
+    /// Commit chevron menu open (Zed render_git_commit_menu).
+    pub git_commit_menu_open: Mutable<bool>,
+    /// Diff view style (Zed editor.diff_view_style): true = split default.
+    pub diff_split: Mutable<bool>,
+    /// Split divider ratio (Zed SplitEditorState left_ratio, 0.1–0.9).
+    pub diff_split_ratio: Mutable<f32>,
+    /// Last measured diff-canvas width (for split divider hit-testing).
+    pub diff_pane_w: Mutable<f32>,
     /// Lathe Git-panel toggle target: node 2 switches to PANEL_GIT when
     /// true, back to PANEL_FILES when false. Consumed by the shell.
     pub git_focus_requested: Mutable<Option<bool>>,
@@ -1172,6 +1180,10 @@ pub fn use_session() -> SessionRef {
             diff_focus_requested: Mutable::new(false),
             diff_caret_state: RefCell::new(None),
             diff_restore_armed: Mutable::new(false),
+            git_commit_menu_open: Mutable::new(false),
+            diff_split: Mutable::new(true),
+            diff_split_ratio: Mutable::new(0.5),
+            diff_pane_w: Mutable::new(800.0),
             git_focus_requested: Mutable::new(None),
             git_panel_shown: Mutable::new(false),
             recent: RefCell::new(Vec::new()),

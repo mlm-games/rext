@@ -247,7 +247,6 @@ pub fn GitPanel(session: SessionRef) -> View {
     session.refresh_git();
     let head = session.git_head.borrow().clone();
     let entries = session.git_entries.borrow().clone();
-    let stash = session.git_stash.borrow().clone();
     let has_repo = rext_core::git::open_repo(&session.ws.borrow().root).is_some();
     if !has_repo {
         return Column(Modifier::new()
@@ -332,33 +331,6 @@ pub fn GitPanel(session: SessionRef) -> View {
         .into_iter()
         .enumerate()
         .map(|(i, r)| render_row(session.clone(), i, r))
-        .collect();
-
-    let stash_rows: Vec<View> = stash
-        .into_iter()
-        .map(|st| {
-            let s_pop = session.clone();
-            let s_apply = session.clone();
-            let s_drop = session.clone();
-            let idx = st.index;
-            Row(Modifier::new()
-                .fill_max_width()
-                .height(Dp(24.0))
-                .padding(Dp(8.0))
-                .gap(Dp(6.0))
-                .align_items(AlignItems::CENTER))
-            .child((
-                Text(format!("stash@{{{}}}: {}", idx, short_msg(&st.message, 42)))
-                    .size(Sp(11.5))
-                    .color(th.on_surface_variant)
-                    .single_line()
-                    .overflow_clip()
-                    .modifier(Modifier::new().flex_grow(1.0)),
-                icon_btn(Symbols::cloud_download, "Pop stash", Rc::new(move || s_pop.git_stash_pop(idx))),
-                icon_btn(Symbols::restore, "Apply stash (keep it)", Rc::new(move || s_apply.git_stash_apply(idx))),
-                icon_btn(Symbols::delete, "Drop stash", Rc::new(move || s_drop.git_stash_drop(idx))),
-            ))
-        })
         .collect();
 
     Column(Modifier::new().fill_max_size().background(th.surface_container_low)).child((
@@ -462,9 +434,8 @@ pub fn GitPanel(session: SessionRef) -> View {
                 Column(Modifier::new().fill_max_width()).child(body)
             },
         ),
-        // Stash section.
-        stash_section(session.clone(), stash_rows),
-        // Footer.
+        // Footer (Zed render_footer order): branch line, commit editor,
+        // commit row with Commit split-button + chevron menu.
         footer(
             session.clone(),
             head,
@@ -478,15 +449,6 @@ pub fn GitPanel(session: SessionRef) -> View {
             commit_title,
         ),
     ))
-}
-
-fn short_msg(s: &str, n: usize) -> String {
-    let line = s.lines().next().unwrap_or(s);
-    if line.chars().count() > n {
-        line.chars().take(n).collect::<String>() + "…"
-    } else {
-        line.to_string()
-    }
 }
 
 fn render_row(session: SessionRef, i: usize, row: Row) -> View {
@@ -811,68 +773,7 @@ fn view_options_btn(session: SessionRef, group: GitGroup, sort: GitSort, tree: b
     ))
 }
 
-fn stash_section(session: SessionRef, rows: Vec<View>) -> View {
-    let th = theme();
-    let s_all = session.clone();
-    let s_tracked = session.clone();
-    let s_staged = session.clone();
-    let msg_state = remember_with_key("rext:stash_msg", || RefCell::new(TextFieldState::new()));
-    let msg = session.git_stash_msg.get().clone();
-    if msg_state.borrow().text != msg {
-        msg_state.borrow_mut().text = msg;
-    }
-    let s_msg = session.clone();
-    Column(Modifier::new().fill_max_width().padding(Dp(8.0)).gap(Dp(4.0))).child((
-        Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
-            Text(format!("Stash ({})", rows.len()))
-                .size(Sp(11.0))
-                .color(th.on_surface_variant)
-                .single_line()
-                .overflow_clip()
-                .modifier(Modifier::new().flex_grow(1.0)),
-            CompactIconActionWithKey(
-                "git_stash_all",
-                Symbols::stash,
-                "Stash all (incl. untracked)",
-                {
-                    let s = s_all.clone();
-                    move || s.git_stash_push(rext_core::git::StashKind::All)
-                },
-            ),
-            CompactIconActionWithKey(
-                "git_stash_tracked",
-                Symbols::save,
-                "Stash tracked",
-                {
-                    let s = s_tracked.clone();
-                    move || s.git_stash_push(rext_core::git::StashKind::Tracked)
-                },
-            ),
-            CompactIconActionWithKey(
-                "git_stash_staged",
-                Symbols::done_all,
-                "Stash staged",
-                {
-                    let s = s_staged.clone();
-                    move || s.git_stash_push(rext_core::git::StashKind::Staged)
-                },
-            ),
-        )),
-        BasicTextField(
-            msg_state,
-            Modifier::new().fill_max_width().height(Dp(26.0)),
-            "Stash message (optional)…",
-            TextFieldConfig {
-                on_change: Some(Rc::new(move |t: String| {
-                    s_msg.git_stash_msg.set(t);
-                })),
-                line_limits: repose_core::TextFieldLineLimits::SingleLine,
-                ..Default::default()
-            },
-        ),
-        Column(Modifier::new().fill_max_width()).child(rows),
-    ))
-}
+
 
 #[allow(clippy::too_many_arguments)]
 fn footer(
@@ -889,16 +790,10 @@ fn footer(
 ) -> View {
     let th = theme();
     let branch = head.branch.clone().unwrap_or_else(|| "(no branch)".to_string());
-    let sha = head.short_sha.clone().unwrap_or_default();
-    let ahead = head.ahead;
-    let behind = head.behind;
     let s_push = session.clone();
     let s_pull = session.clone();
-    let s_fetch = session.clone();
     let busy = *session.git_remote_busy.get();
     let amend = *session.git_amend.get();
-    let signoff = *session.git_signoff.get();
-    let noverify = *session.git_skip_hooks.get();
     let s_amend_toggle = s_amend.clone();
     let head_msg = head.message.clone().unwrap_or_default();
 
@@ -908,15 +803,19 @@ fn footer(
         .gap(Dp(6.0))
         .background(th.surface_container))
     .child((
+        // Zed PanelRepoFooter: branch icon + name, remote button right.
         Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
-            MutedIcon(Symbols::sync, 13.0),
+            MutedIcon(Symbols::branch, 13.0),
             tip_box(
                 format!("git_head_{branch}"),
                 format!(
                     "{branch} {sha} ↑{ahead} ↓{behind}\n{msg}",
+                    sha = head.short_sha.clone().unwrap_or_default(),
+                    ahead = head.ahead,
+                    behind = head.behind,
                     msg = head.message.clone().unwrap_or_default()
                 ),
-                Text(format!("{branch} {sha} ↑{ahead} ↓{behind}"))
+                Text(branch.clone())
                     .size(Sp(11.0))
                     .color(th.on_surface_variant)
                     .single_line()
@@ -928,7 +827,7 @@ fn footer(
                 CompactIconActionWithKey(
                     "git_push",
                     Symbols::push,
-                    "Push",
+                    if busy { "Pushing…" } else { "Push" },
                     move || {
                         if !busy {
                             s.git_remote("push");
@@ -940,12 +839,6 @@ fn footer(
                 let s = s_pull.clone();
                 CompactIconActionWithKey("git_pull", Symbols::cloud_download, "Pull", move || {
                     s.git_remote("pull")
-                })
-            },
-            {
-                let s = s_fetch.clone();
-                CompactIconActionWithKey("git_fetch", Symbols::sync, "Fetch", move || {
-                    s.git_remote("fetch")
                 })
             },
         )),
@@ -964,61 +857,59 @@ fn footer(
                 ..Default::default()
             },
         ),
-        Row(Modifier::new().fill_max_width().gap(Dp(8.0)).align_items(AlignItems::CENTER)).child((
-            labeled_toggle(
-                Some(amend),
-                "Amend",
-                "Amend HEAD with staged changes (loads HEAD message on first enable)",
-                {
-                    let s = s_amend_toggle.clone();
-                    let head_msg = head_msg.clone();
-                    Rc::new(move || {
-                        let on = *s.git_amend.get();
-                        s.git_amend.set(!on);
-                        if !on {
-                            s.git_commit_msg.set(head_msg.clone());
-                        }
-                        s.bump();
-                    })
-                },
-            ),
-            labeled_toggle(Some(signoff), "Sign-off", "Add Signed-off-by trailer", {
-                let s = s_signoff.clone();
-                Rc::new(move || {
-                    s.git_signoff.update(|v| *v = !*v);
-                    s.bump();
-                })
-            }),
-            labeled_toggle(
-                Some(noverify),
-                "No verify",
-                "Skip pre-commit hooks (--no-verify)",
-                {
-                    let s = s_noverify.clone();
-                    Rc::new(move || {
-                        s.git_skip_hooks.update(|v| *v = !*v);
-                        s.bump();
-                    })
-                },
-            ),
+        // Zed commit-footer: Commit split-button left, chevron opens the
+        // Amend / Sign-off / Skip-hooks menu (inline expandable row).
+        Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
             Spacer(),
             {
                 let label = commit_title.to_string();
-                Box(Modifier::new()
-                    .padding(Dp(6.0))
-                    .clip_rounded(Dp(6.0))
-                    .background(if can_commit { th.primary } else { th.surface_container_high })
-                    .on_click(move || {
-                        s_commit.git_commit();
-                    }))
-                .child(
-                    Text(label)
-                        .size(Sp(11.5))
-                        .color(if can_commit { th.on_primary } else { th.on_surface_variant }),
-                )
+                Row(Modifier::new().gap(Dp(0.0)).align_items(AlignItems::CENTER)).child((
+                    Box(Modifier::new()
+                        .padding(Dp(6.0))
+                        .clip_rounded(Dp(6.0))
+                        .background(if can_commit { th.primary } else { th.surface_container_high })
+                        .on_click(move || {
+                            s_commit.git_commit();
+                        }))
+                    .child(
+                        Text(label)
+                            .size(Sp(11.5))
+                            .color(if can_commit { th.on_primary } else { th.on_surface_variant }),
+                    ),
+                    {
+                        let s = session.clone();
+                        tip_box(
+                            "git_commit_options".to_string(),
+                            "Commit options (Amend / Sign-off / Skip hooks)",
+                            Box(Modifier::new()
+                                .padding(Dp(6.0))
+                                .clip_rounded(Dp(6.0))
+                                .on_click(move || {
+                                    s.git_commit_menu_open.update(|v| *v = !*v);
+                                    s.bump();
+                                }))
+                            .child(
+                                Icon(if *session.git_commit_menu_open.get() {
+                                    Symbols::expand_less
+                                } else {
+                                    Symbols::expand_more
+                                })
+                                .size(Sp(14.0))
+                                .color(th.on_surface_variant),
+                            ),
+                        )
+                    },
+                ))
             },
         )),
-        // Amend pending banner (Lathe render_pending_amend).
+        // Commit options menu (Zed render_git_commit_menu): Amend (loads
+        // HEAD message on first enable), Sign-off, Skip hooks.
+        if *session.git_commit_menu_open.get() {
+            commit_options_menu(session.clone(), s_amend_toggle.clone(), s_signoff.clone(), s_noverify.clone(), amend, head_msg.clone())
+        } else {
+            Box(Modifier::new())
+        },
+        // Amend pending banner (Zed render_pending_amend).
         if amend {
             Text("Amending HEAD — second Commit performs the amend".to_string())
                 .size(Sp(10.5))
@@ -1026,5 +917,62 @@ fn footer(
         } else {
             Box(Modifier::new())
         },
+    ))
+}
+
+/// Zed `render_git_commit_menu`: checkable Amend / Sign-off / Skip-hooks rows.
+fn commit_options_menu(
+    session: SessionRef,
+    s_amend_toggle: SessionRef,
+    s_signoff: SessionRef,
+    s_noverify: SessionRef,
+    amend: bool,
+    head_msg: String,
+) -> View {
+    let th = theme();
+    let signoff = *session.git_signoff.get();
+    let noverify = *session.git_skip_hooks.get();
+    Column(Modifier::new()
+        .fill_max_width()
+        .clip_rounded(Dp(6.0))
+        .background(th.surface_container_high)
+        .padding(Dp(4.0))
+        .gap(Dp(2.0)))
+    .child((
+        labeled_toggle(
+            Some(amend),
+            "Amend",
+            "Amend HEAD with staged changes (loads HEAD message on first enable)",
+            {
+                let s = s_amend_toggle.clone();
+                Rc::new(move || {
+                    let on = *s.git_amend.get();
+                    s.git_amend.set(!on);
+                    if !on {
+                        s.git_commit_msg.set(head_msg.clone());
+                    }
+                    s.bump();
+                })
+            },
+        ),
+        labeled_toggle(Some(signoff), "Sign-off", "Add Signed-off-by trailer", {
+            let s = s_signoff.clone();
+            Rc::new(move || {
+                s.git_signoff.update(|v| *v = !*v);
+                s.bump();
+            })
+        }),
+        labeled_toggle(
+            Some(noverify),
+            "Skip hooks",
+            "Skip pre-commit hooks (--no-verify)",
+            {
+                let s = s_noverify.clone();
+                Rc::new(move || {
+                    s.git_skip_hooks.update(|v| *v = !*v);
+                    s.bump();
+                })
+            },
+        ),
     ))
 }
