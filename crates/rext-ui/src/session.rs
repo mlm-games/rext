@@ -15,6 +15,12 @@ pub struct Session {
     pub palette_sel: Mutable<usize>,
     pub palette_search_mode: Mutable<bool>,
     pub diff_focus_requested: Mutable<bool>,
+    /// Lathe Git-panel toggle target: node 2 switches to PANEL_GIT when
+    /// true, back to PANEL_FILES when false. Consumed by the shell.
+    pub git_focus_requested: Mutable<Option<bool>>,
+    /// Mirror of the last requested left-dock side (shell can't report
+    /// the active tab back). Drives the Ctrl+Shift+G toggle direction.
+    pub git_panel_shown: Mutable<bool>,
     pub tree: RefCell<Vec<TreeEntry>>,
     recent: RefCell<Vec<String>>,
     search_history: RefCell<Vec<String>>,
@@ -935,6 +941,12 @@ impl Session {
         self.bump();
     }
 
+    /// Lathe Ctrl+Shift+G: focus the Git tab (true) or back to Project (false).
+    pub fn focus_git_panel(&self, git: bool) {
+        self.git_focus_requested.set(Some(git));
+        self.bump();
+    }
+
     pub fn toggle_wrap(&self) {
         self.soft_wrap.update(|v| *v = !*v);
         self.ws.borrow_mut().status = if *self.soft_wrap.get() {
@@ -1085,6 +1097,8 @@ pub fn use_session() -> SessionRef {
             palette_sel: Mutable::new(0usize),
             palette_search_mode: Mutable::new(false),
             diff_focus_requested: Mutable::new(false),
+            git_focus_requested: Mutable::new(None),
+            git_panel_shown: Mutable::new(false),
             recent: RefCell::new(Vec::new()),
             search_history: RefCell::new(Vec::new()),
             search_history_idx: RefCell::new(None),

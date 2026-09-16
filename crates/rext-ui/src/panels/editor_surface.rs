@@ -239,6 +239,15 @@ pub fn EditorSurface(session: SessionRef) -> View {
                         s_key.find_open.set(!was_open);
                         true
                     }
+                    Some(AppAction::ToggleGitPanel) => {
+                        // Lathe Ctrl+Shift+G: toggle left dock Git tab.
+                        // The shell can't report the active tab, so track
+                        // the last requested side on the session.
+                        let to_git = !*s_key.git_panel_shown.get();
+                        s_key.git_panel_shown.set(to_git);
+                        s_key.focus_git_panel(to_git);
+                        true
+                    }
                     Some(AppAction::FindNext) => {
                         s_key.find_match_idx.update(|v| {
                             let (n, _) = crate::panels::find_bar::find_matches(&s_key);

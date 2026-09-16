@@ -8,6 +8,7 @@ mod palette;
 mod panels;
 mod session;
 mod shell;
+pub mod symbols;
 mod term_grid;
 mod term_pty;
 mod term_vte;

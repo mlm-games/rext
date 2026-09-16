@@ -5,8 +5,27 @@ use crate::session::SessionRef;
 
 pub fn StatusBar(session: SessionRef, height: f32) -> View {
     let th = theme();
-    let (title, dirty, msg, pos, lines, sel_len, can_undo, can_redo) = {
-        let ws = session.ws.borrow();
+    let branch = session
+        .git_head
+        .borrow()
+        .branch
+        .clone()
+        .or_else(|| {
+            session
+                .git_head
+                .borrow()
+                .short_sha
+                .clone()
+                .map(|s| format!(" detached@{s}"))
+        })
+        .unwrap_or_default();
+    let git_dirty = session
+        .git_entries
+        .borrow()
+        .iter()
+        .map(|e| e.staged_add + e.unstaged_add + e.staged_del + e.unstaged_del)
+        .sum::<usize>();
+    let (title, dirty, msg, pos, lines, sel_len, can_undo, can_redo) = {        let ws = session.ws.borrow();
         let h = ws.active();
         (
             h.map(|x| x.buffer.title()).unwrap_or_default(),
@@ -34,7 +53,7 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
         .padding(Dp(10.0))
         .align_items(AlignItems::CENTER)
         .gap(Dp(14.0)))
-    .child((
+    .child([
         Text(format!("{}{}", title, if dirty { " ●" } else { "" }))
             .size(Sp(11.0))
             .color(th.on_surface),
@@ -78,5 +97,36 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
         } else {
             th.on_surface_variant
         }),
-    ))
+        // Lathe branch indicator (click → Git panel).
+        {
+            let s = session.clone();
+            let label = if branch.is_empty() {
+                String::new()
+            } else if git_dirty > 0 {
+                format!("{branch} ●")
+            } else {
+                branch
+            };
+            if label.is_empty() {
+                Box(Modifier::new())
+            } else {
+                Box(Modifier::new()
+                    .padding(Dp(4.0))
+                    .clip_rounded(Dp(4.0))
+                    .on_click(move || {
+                        s.git_panel_shown.set(true);
+                        s.focus_git_panel(true);
+                    }))
+                .child(
+                    Text(label)
+                        .size(Sp(11.0))
+                        .color(if git_dirty > 0 {
+                            th.primary
+                        } else {
+                            th.on_surface_variant
+                        }),
+                )
+            }
+        },
+    ])
 }

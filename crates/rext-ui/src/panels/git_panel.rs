@@ -19,29 +19,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use repose_core::prelude::*;
-use repose_material::{Icon, Symbol, material_symbols};
+use repose_material::{Icon, Symbol};
 use repose_ui::scroll::{ScrollArea, remember_scroll_state};
 use repose_ui::textfield::{BasicTextField, TextFieldConfig, TextFieldState};
 use repose_ui::*;
 
 use crate::session::{GitGroup, GitSection, GitSort, SessionRef};
-
-material_symbols! {
-    chevron_right: '\u{E5CC}',
-    expand_more: '\u{E5CF}',
-    check_box: '\u{E834}',
-    check_box_outline_blank: '\u{E835}',
-    indeterminate_check_box: '\u{E909}',
-    cloud_upload: '\u{E2C3}',
-    cloud_download: '\u{E2C0}',
-    sync_icon: '\u{E627}',
-    add: '\u{E145}',
-    remove: '\u{E15B}',
-    close: '\u{E5CD}',
-    tune: '\u{E429}',
-    search: '\u{E8B6}',
-    hash: '\u{F168}',
-}
+use crate::symbols::{CompactIconActionWithKey, MutedIcon, Symbols, labeled_toggle, tip_box};
 
 #[derive(Clone)]
 struct Row {
@@ -249,30 +233,13 @@ fn checkbox_icon(staged: Option<bool>) -> Symbol {
     }
 }
 
-fn small_btn(label: &str, run: Rc<dyn Fn()>) -> View {
-    let th = theme();
-    Box(Modifier::new()
-        .padding(Dp(5.0))
-        .clip_rounded(Dp(4.0))
-        .border(Dp(1.0), th.outline_variant, Dp(4.0))
-        .on_click(move || run()))
-    .child(
-        Text(label.to_string())
-            .size(Sp(10.5))
-            .color(th.on_surface_variant),
+fn icon_btn(icon: Symbol, tip: &'static str, run: Rc<dyn Fn()>) -> View {
+    CompactIconActionWithKey(
+        format!("git_icon_{tip}"),
+        icon,
+        tip,
+        move || run(),
     )
-    .modifier(Modifier::new())
-}
-
-fn icon_btn(icon: Symbol, run: Rc<dyn Fn()>) -> View {
-    let th = theme();
-    Box(Modifier::new()
-        .size(Dp(22.0), Dp(22.0))
-        .clip_rounded(Dp(4.0))
-        .align_items(AlignItems::CENTER)
-        .justify_content(JustifyContent::CENTER)
-        .on_click(move || run()))
-    .child(Icon(icon).size(Sp(14.0)).color(th.on_surface_variant))
 }
 
 pub fn GitPanel(session: SessionRef) -> View {
@@ -294,9 +261,11 @@ pub fn GitPanel(session: SessionRef) -> View {
                 .color(th.on_surface),
             {
                 let s = session.clone();
-                small_btn(
-                    "Init repo",
-                    Rc::new(move || {
+                CompactIconActionWithKey(
+                    "git_init_repo",
+                    Symbols::add,
+                    "Initialize git repository here",
+                    move || {
                         let root = s.ws.borrow().root.clone();
                         if std::process::Command::new("git")
                             .current_dir(&root)
@@ -307,7 +276,7 @@ pub fn GitPanel(session: SessionRef) -> View {
                             s.refresh_git();
                             s.bump();
                         }
-                    }),
+                    },
                 )
             },
         ));
@@ -383,9 +352,9 @@ pub fn GitPanel(session: SessionRef) -> View {
                     .size(Sp(11.5))
                     .color(th.on_surface_variant)
                     .modifier(Modifier::new().flex_grow(1.0)),
-                icon_btn(Symbols::cloud_download, Rc::new(move || s_pop.git_stash_pop(idx))),
-                small_btn("apply", Rc::new(move || s_apply.git_stash_apply(idx))),
-                icon_btn(Symbols::close, Rc::new(move || s_drop.git_stash_drop(idx))),
+                icon_btn(Symbols::cloud_download, "Pop stash", Rc::new(move || s_pop.git_stash_pop(idx))),
+                icon_btn(Symbols::restore, "Apply stash (keep it)", Rc::new(move || s_apply.git_stash_apply(idx))),
+                icon_btn(Symbols::delete, "Drop stash", Rc::new(move || s_drop.git_stash_drop(idx))),
             ))
         })
         .collect();
@@ -404,20 +373,45 @@ pub fn GitPanel(session: SessionRef) -> View {
             .child((
                 {
                     let s = s_diff.clone();
-                    Box(Modifier::new().on_click(move || {
-                        if let Some(ref p) = view_diff_path {
-                            let root = s.ws.borrow().root.clone();
-                            s.open_file(&root.join(p));
-                        }
-                        s.open_split_diff();
-                    }))
-                        .child(Text(format!("View Diff {}", diff_stat_text(total_add, total_del)))
-                            .size(Sp(11.0))
-                            .color(th.on_surface_variant))
+                    tip_box(
+                        "git_view_diff".to_string(),
+                        "View diff (HEAD ↔ working copy)",
+                        Box(Modifier::new().on_click(move || {
+                            if let Some(ref p) = view_diff_path {
+                                let root = s.ws.borrow().root.clone();
+                                s.open_file(&root.join(p));
+                            }
+                            s.open_split_diff();
+                        }))
+                        .child(
+                            Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+                                MutedIcon(Symbols::difference, 15.0),
+                                Text(diff_stat_text(total_add, total_del))
+                                    .size(Sp(11.0))
+                                    .color(th.on_surface_variant),
+                            )),
+                        ),
+                    )
                 },
                 Spacer(),
-                small_btn("Stage All", { let q = s_stage_all.clone(); Rc::new(move || q.git_stage_all()) }),
-                small_btn("Unstage All", { let q = s_unstage_all.clone(); Rc::new(move || q.git_unstage_all()) }),
+                {
+                    let q = s_stage_all.clone();
+                    CompactIconActionWithKey(
+                        "git_stage_all",
+                        Symbols::done_all,
+                        "Stage all",
+                        move || q.git_stage_all(),
+                    )
+                },
+                {
+                    let q = s_unstage_all.clone();
+                    CompactIconActionWithKey(
+                        "git_unstage_all",
+                        Symbols::remove_done,
+                        "Unstage all",
+                        move || q.git_unstage_all(),
+                    )
+                },
             )),
             Row(Modifier::new()
                 .fill_max_width()
@@ -684,7 +678,7 @@ fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
                 s_toggle.git_toggle_file(&p_toggle, stage);
             }))
         .child(Icon(checkbox_icon(staged_state)).size(Sp(14.0)).color(th.on_surface_variant)),
-        icon_btn(Symbols::close, Rc::new(move || s_discard.git_discard_file(&p_discard))),
+        icon_btn(Symbols::delete, "Discard file changes", Rc::new(move || s_discard.git_discard_file(&p_discard))),
     ))
 }
 
@@ -726,63 +720,81 @@ fn hunk_row(session: SessionRef, i: usize, path: PathBuf, idx: usize) -> View {
             th.on_surface_variant
         }),
         Text(label).size(Sp(11.0)).color(th.on_surface_variant).modifier(Modifier::new().flex_grow(1.0)),
-        small_btn(
-            if staged { "Unstage" } else { "Stage" },
-            Rc::new(move || s_toggle.git_toggle_hunk(&p_t, idx, !staged)),
-        ),
-        small_btn(
-            "Discard",
-            Rc::new(move || s_discard.git_discard_hunk(&p_d, idx)),
-        ),
+        {
+            let s = s_toggle.clone();
+            CompactIconActionWithKey(
+                format!("git_hunk_toggle_{i}"),
+                if staged { Symbols::remove_done } else { Symbols::done_all },
+                if staged { "Unstage hunk" } else { "Stage hunk" },
+                move || s.git_toggle_hunk(&p_t, idx, !staged),
+            )
+        },
+        {
+            let s = s_discard.clone();
+            CompactIconActionWithKey(
+                format!("git_hunk_discard_{i}"),
+                Symbols::restore,
+                "Discard hunk",
+                move || s.git_discard_hunk(&p_d, idx),
+            )
+        },
     ))
 }
 
 fn view_options_btn(session: SessionRef, group: GitGroup, sort: GitSort, tree: bool) -> View {
     let s = session.clone();
-    // Compact inline toggles: List/Tree · Path/Name · Staging/Status/All.
-    Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+    Row(Modifier::new().gap(Dp(2.0)).align_items(AlignItems::CENTER)).child((
         {
             let s = s.clone();
-            small_btn(if tree { "Tree" } else { "List" },
-                Rc::new(move || {
+            CompactIconActionWithKey(
+                "git_view_tree",
+                Symbols::account_tree,
+                if tree { "Tree view (on)" } else { "Tree view (off)" },
+                move || {
                     s.git_tree_view.update(|v| *v = !*v);
                     s.bump();
-                }),
+                },
             )
         },
         {
             let s = s.clone();
-            small_btn(
-                match sort {
-                    GitSort::Path => "Path",
-                    GitSort::Name => "Name",
-                },
-                Rc::new(move || {
+            let (icon, tip) = match sort {
+                GitSort::Path => (Symbols::filter_list, "Sort: path"),
+                GitSort::Name => (Symbols::sort_by_alpha, "Sort: name"),
+            };
+            CompactIconActionWithKey(
+                "git_view_sort",
+                icon,
+                tip,
+                move || {
                     s.git_sort.set(if *s.git_sort.get() == GitSort::Path {
                         GitSort::Name
                     } else {
                         GitSort::Path
                     });
                     s.bump();
-                }),
+                },
             )
         },
         {
             let s = s.clone();
-            small_btn(
-                match group {
-                    GitGroup::Staging => "Staged",
-                    GitGroup::Status => "Status",
-                    GitGroup::None => "All",
-                },
-                Rc::new(move || {
+            let (icon, tip) = match group {
+                GitGroup::Staging => (Symbols::swap_vert, "Group: staged / unstaged"),
+                GitGroup::Status => (Symbols::list, "Group: status"),
+                GitGroup::None => (Symbols::menu, "Group: all"),
+            };
+            CompactIconActionWithKey(
+                "git_view_group",
+                icon,
+                tip,
+                move || {
                     s.git_group.set(match *s.git_group.get() {
                         GitGroup::Staging => GitGroup::Status,
                         GitGroup::Status => GitGroup::None,
                         GitGroup::None => GitGroup::Staging,
                     });
                     s.bump();
-                }),
+                },
             )
         },
     ))
@@ -805,15 +817,33 @@ fn stash_section(session: SessionRef, rows: Vec<View>) -> View {
                 .size(Sp(11.0))
                 .color(th.on_surface_variant)
                 .modifier(Modifier::new().flex_grow(1.0)),
-            small_btn("All", Rc::new(move || {
-                s_all.git_stash_push(rext_core::git::StashKind::All)
-            })),
-            small_btn("Tracked", Rc::new(move || {
-                s_tracked.git_stash_push(rext_core::git::StashKind::Tracked)
-            })),
-            small_btn("Staged", Rc::new(move || {
-                s_staged.git_stash_push(rext_core::git::StashKind::Staged)
-            })),
+            CompactIconActionWithKey(
+                "git_stash_all",
+                Symbols::stash,
+                "Stash all (incl. untracked)",
+                {
+                    let s = s_all.clone();
+                    move || s.git_stash_push(rext_core::git::StashKind::All)
+                },
+            ),
+            CompactIconActionWithKey(
+                "git_stash_tracked",
+                Symbols::save,
+                "Stash tracked",
+                {
+                    let s = s_tracked.clone();
+                    move || s.git_stash_push(rext_core::git::StashKind::Tracked)
+                },
+            ),
+            CompactIconActionWithKey(
+                "git_stash_staged",
+                Symbols::done_all,
+                "Stash staged",
+                {
+                    let s = s_staged.clone();
+                    move || s.git_stash_push(rext_core::git::StashKind::Staged)
+                },
+            ),
         )),
         BasicTextField(
             msg_state,
@@ -867,7 +897,7 @@ fn footer(
         .background(th.surface_container))
     .child((
         Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
-            Icon(Symbols::sync_icon).size(Sp(13.0)).color(th.on_surface_variant),
+            MutedIcon(Symbols::sync, 13.0),
             Text(format!(
                 "{branch} {sha} ↑{ahead} ↓{behind}  {msg}",
                 msg = short_msg(&msg_summary, 36)
@@ -875,13 +905,31 @@ fn footer(
             .size(Sp(11.0))
             .color(th.on_surface_variant)
             .modifier(Modifier::new().flex_grow(1.0)),
-            small_btn(if busy { "…" } else { "Push" }, Rc::new(move || {
-                if !busy {
-                    s_push.git_remote("push");
-                }
-            })),
-            small_btn("Pull", Rc::new(move || s_pull.git_remote("pull"))),
-            small_btn("Fetch", Rc::new(move || s_fetch.git_remote("fetch"))),
+            {
+                let s = s_push.clone();
+                CompactIconActionWithKey(
+                    "git_push",
+                    Symbols::push,
+                    "Push",
+                    move || {
+                        if !busy {
+                            s.git_remote("push");
+                        }
+                    },
+                )
+            },
+            {
+                let s = s_pull.clone();
+                CompactIconActionWithKey("git_pull", Symbols::cloud_download, "Pull", move || {
+                    s.git_remote("pull")
+                })
+            },
+            {
+                let s = s_fetch.clone();
+                CompactIconActionWithKey("git_fetch", Symbols::sync, "Fetch", move || {
+                    s.git_remote("fetch")
+                })
+            },
         )),
         BasicTextField(
             tf,
@@ -899,47 +947,41 @@ fn footer(
             },
         ),
         Row(Modifier::new().fill_max_width().gap(Dp(8.0)).align_items(AlignItems::CENTER)).child((
-            Box(Modifier::new()
-                .on_click(move || {
-                    let on = *s_amend_toggle.git_amend.get();
-                    s_amend_toggle.git_amend.set(!on);
-                    if !on {
-                        // First press loads HEAD message (Lathe amend flow).
-                        s_amend_toggle.git_commit_msg.set(head_msg.clone());
-                    }
-                    s_amend_toggle.bump();
-                }))
-            .child(
-                Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-                    Icon(if amend { Symbols::check_box } else { Symbols::check_box_outline_blank })
-                        .size(Sp(14.0))
-                        .color(th.on_surface_variant),
-                    Text("Amend".to_string()).size(Sp(11.0)).color(th.on_surface_variant),
-                )),
+            labeled_toggle(
+                Some(amend),
+                "Amend",
+                "Amend HEAD with staged changes (loads HEAD message on first enable)",
+                {
+                    let s = s_amend_toggle.clone();
+                    let head_msg = head_msg.clone();
+                    Rc::new(move || {
+                        let on = *s.git_amend.get();
+                        s.git_amend.set(!on);
+                        if !on {
+                            s.git_commit_msg.set(head_msg.clone());
+                        }
+                        s.bump();
+                    })
+                },
             ),
-            Box(Modifier::new().on_click(move || {
-                s_signoff.git_signoff.update(|v| *v = !*v);
-                s_signoff.bump();
-            }))
-            .child(
-                Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-                    Icon(if signoff { Symbols::check_box } else { Symbols::check_box_outline_blank })
-                        .size(Sp(14.0))
-                        .color(th.on_surface_variant),
-                    Text("Sign-off".to_string()).size(Sp(11.0)).color(th.on_surface_variant),
-                )),
-            ),
-            Box(Modifier::new().on_click(move || {
-                s_noverify.git_skip_hooks.update(|v| *v = !*v);
-                s_noverify.bump();
-            }))
-            .child(
-                Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-                    Icon(if noverify { Symbols::check_box } else { Symbols::check_box_outline_blank })
-                        .size(Sp(14.0))
-                        .color(th.on_surface_variant),
-                    Text("Skip hooks".to_string()).size(Sp(11.0)).color(th.on_surface_variant),
-                )),
+            labeled_toggle(Some(signoff), "Sign-off", "Add Signed-off-by trailer", {
+                let s = s_signoff.clone();
+                Rc::new(move || {
+                    s.git_signoff.update(|v| *v = !*v);
+                    s.bump();
+                })
+            }),
+            labeled_toggle(
+                Some(noverify),
+                "No verify",
+                "Skip pre-commit hooks (--no-verify)",
+                {
+                    let s = s_noverify.clone();
+                    Rc::new(move || {
+                        s.git_skip_hooks.update(|v| *v = !*v);
+                        s.bump();
+                    })
+                },
             ),
             Spacer(),
             {

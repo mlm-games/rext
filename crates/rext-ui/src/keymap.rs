@@ -16,6 +16,7 @@ pub enum AppAction {
     ToggleFind,
     FindNext,
     FindPrev,
+    ToggleGitPanel,
 }
 
 pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
@@ -103,6 +104,14 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
                     cmd: Cmd::Save,
                     extend: false,
                     app: Some(AppAction::ToggleFind),
+                });
+            }
+            // Ctrl+Shift+G: Lathe Git-panel toggle (focus Git tab / back).
+            Key::Character('g') | Key::Character('G') if shift => {
+                return Some(Action {
+                    cmd: Cmd::Save, // placeholder unused
+                    extend: false,
+                    app: Some(AppAction::ToggleGitPanel),
                 });
             }
             _ => {}

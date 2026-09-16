@@ -65,6 +65,15 @@ pub fn EditorShell(session: SessionRef) -> View {
         session.diff_focus_requested.set(false);
         dock.borrow_mut().set_active(5, PANEL_SPLIT_DIFF);
     }
+    // Lathe Ctrl+Shift+G / palette "Git: ...": left node id 2 switches
+    // between the Git and Project tabs.
+    if let Some(git) = session.git_focus_requested.get().clone() {
+        session.git_focus_requested.set(None);
+        dock.borrow_mut().set_active(
+            2,
+            if git { PANEL_GIT } else { PANEL_FILES },
+        );
+    }
 
     let s_files = session.clone();
     let s_ed = session.clone();
@@ -76,31 +85,37 @@ pub fn EditorShell(session: SessionRef) -> View {
         DockPanel {
             id: PANEL_FILES,
             title: "Project".into(),
+            icon: Some('\u{E2C7}'),
             content: Rc::new(move || panels::file_tree::FileTreePanel(s_files.clone())),
         },
         DockPanel {
             id: PANEL_GIT,
             title: "Git".into(),
+            icon: Some('\u{E065}'),
             content: Rc::new(move || panels::git_panel::GitPanel(sess_git.clone())),
         },
         DockPanel {
             id: PANEL_EDITOR,
             title: "Editor".into(),
+            icon: Some('\u{E3C9}'),
             content: Rc::new(move || panels::editor::EditorPanel(s_ed.clone())),
         },
         DockPanel {
             id: PANEL_PROBLEMS,
             title: "Problems".into(),
+            icon: Some('\u{E002}'),
             content: Rc::new(move || panels::problems::ProblemsPanel(sess_prob.clone())),
         },
         DockPanel {
             id: PANEL_TERMINAL,
             title: "Terminal".into(),
+            icon: Some('\u{E2C8}'),
             content: Rc::new(move || panels::terminal::TerminalPanel(sess_term.clone())),
         },
         DockPanel {
             id: PANEL_SPLIT_DIFF,
             title: "Diff".into(),
+            icon: Some('\u{E043}'),
             content: Rc::new(move || panels::split_diff::SplitDiffPanel(sess_diff.clone())),
         },
     ];

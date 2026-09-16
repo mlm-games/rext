@@ -273,6 +273,22 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
             run: Rc::new(|s| s.toggle_wrap()),
         },
         Item {
+            label: "Git: Show Git Panel".into(),
+            detail: "Ctrl+Shift+G".into(),
+            run: Rc::new(|s| {
+                s.git_panel_shown.set(true);
+                s.focus_git_panel(true);
+            }),
+        },
+        Item {
+            label: "Git: Show Project Panel".into(),
+            detail: String::new(),
+            run: Rc::new(|s| {
+                s.git_panel_shown.set(false);
+                s.focus_git_panel(false);
+            }),
+        },
+        Item {
             label: "Diff: Split View (HEAD)".into(),
             detail: "side-by-side HEAD ↔ working copy".into(),
             run: Rc::new(|s| s.open_split_diff()),
