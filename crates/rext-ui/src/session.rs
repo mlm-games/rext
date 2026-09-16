@@ -42,6 +42,22 @@ pub struct Session {
     pub syntax: SyntaxRegistry,
     pub lsp: RefCell<LspManager>,
     pub lsp_enabled: Mutable<bool>,
+    pub git_entries: RefCell<Vec<rext_core::git::GitEntry>>,
+    pub git_stash: RefCell<Vec<rext_core::git::StashEntry>>,
+    pub git_head: RefCell<rext_core::git::HeadInfo>,
+    pub git_commit_msg: Mutable<String>,
+    pub git_amend: Mutable<bool>,
+    pub git_signoff: Mutable<bool>,
+    pub git_skip_hooks: Mutable<bool>,
+    pub git_selected: Mutable<Option<usize>>,
+    pub git_expanded: RefCell<std::collections::HashSet<std::path::PathBuf>>,
+    pub git_collapsed: RefCell<std::collections::HashSet<GitSection>>,
+    pub git_group: Mutable<GitGroup>,
+    pub git_sort: Mutable<GitSort>,
+    pub git_tree_view: Mutable<bool>,
+    pub git_remote_busy: Mutable<bool>,
+    pub git_stash_msg: Mutable<String>,
+    pub git_filter: Mutable<String>,
     watcher: RefCell<Option<WorktreeWatcher>>,
     ignore: RefCell<IgnoreStack>,
     syntax_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, rext_core::Scope)>)>>,
@@ -55,6 +71,28 @@ pub struct TreeEntry {
     pub is_dir: bool,
     pub depth: usize,
     pub expanded: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GitSection {
+    Conflict,
+    Staged,
+    Unstaged,
+    Tracked,
+    New,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitGroup {
+    Staging,
+    Status,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitSort {
+    Path,
+    Name,
 }
 
 impl Session {
@@ -641,7 +679,254 @@ impl Session {
             .unwrap_or(0);
         if changed > 0 {
             self.refresh_tree();
+            self.refresh_git();
         }
+    }
+
+    pub fn refresh_git(&self) {
+        let root = self.ws.borrow().root.clone();
+        let Some(mut repo) = rext_core::git::open_repo(&root) else {
+            *self.git_entries.borrow_mut() = Vec::new();
+            *self.git_stash.borrow_mut() = Vec::new();
+            *self.git_head.borrow_mut() = rext_core::git::HeadInfo::default();
+            return;
+        };
+        let (entries, stash, head) = rext_core::git::scan(&mut repo, &root);
+        *self.git_entries.borrow_mut() = entries;
+        *self.git_stash.borrow_mut() = stash;
+        *self.git_head.borrow_mut() = head;
+    }
+
+    fn git_root(&self) -> Option<PathBuf> {
+        let root = self.ws.borrow().root.clone();
+        rext_core::git::open_repo(&root).map(|_| root)
+    }
+
+    pub fn git_op(&self, what: &str, f: impl FnOnce(&Path) -> anyhow::Result<()>) {
+        let Some(root) = self.git_root() else {
+            self.ws.borrow_mut().status = "not a git repo".into();
+            self.bump();
+            return;
+        };
+        if let Err(e) = f(&root) {
+            self.ws.borrow_mut().status = format!("git {what}: {e:#}");
+        } else {
+            self.ws.borrow_mut().status = format!("git {what}");
+        }
+        self.refresh_git();
+        self.refresh_diffs();
+        self.refresh_tree();
+        self.bump();
+    }
+
+    pub fn git_toggle_file(&self, path: &std::path::Path, stage: bool) {
+        let rel = path.to_path_buf();
+        if stage {
+            self.git_op("stage", |r| rext_core::git::stage_paths(r, &[rel.clone()]));
+        } else {
+            self.git_op("unstage", |r| rext_core::git::unstage_paths(r, &[rel.clone()]));
+        }
+    }
+
+    pub fn git_stage_all(&self) {
+        let rels: Vec<PathBuf> = self
+            .git_entries
+            .borrow()
+            .iter()
+            .filter(|e| e.staging.has_unstaged() && !e.status.is_conflicted())
+            .map(|e| e.path.clone())
+            .collect();
+        self.git_op("stage all", |r| rext_core::git::stage_paths(r, &rels));
+    }
+
+    pub fn git_unstage_all(&self) {
+        let rels: Vec<PathBuf> = self
+            .git_entries
+            .borrow()
+            .iter()
+            .filter(|e| e.staging.has_staged())
+            .map(|e| e.path.clone())
+            .collect();
+        self.git_op("unstage all", |r| rext_core::git::unstage_paths(r, &rels));
+    }
+
+    pub fn git_discard_file(&self, path: &std::path::Path) {
+        let rel = path.to_path_buf();
+        let is_untracked = self
+            .git_entries
+            .borrow()
+            .iter()
+            .find(|e| e.path == rel)
+            .is_some_and(|e| e.status.is_untracked());
+        if is_untracked {
+            self.git_op("trash", |r| rext_core::git::trash_untracked(r, &[rel.clone()]));
+        } else {
+            self.git_op("discard", |r| rext_core::git::discard_tracked(r, &[rel.clone()]));
+        }
+    }
+
+    pub fn git_toggle_hunk(&self, path: &std::path::Path, hunk_idx: usize, stage: bool) {
+        let Some(root) = self.git_root() else { return };
+        let rel = path.to_path_buf();
+        let Some(view) = rext_core::git::hunk_view(&root, &rel) else {
+            return;
+        };
+        let Some(h) = view.hunks.hunks.get(hunk_idx).cloned() else {
+            return;
+        };
+        let what = if stage { "stage hunk" } else { "unstage hunk" };
+        self.git_op(what, |r| rext_core::git::apply_hunk(r, &rel, &h, stage));
+    }
+
+    pub fn git_discard_hunk(&self, path: &std::path::Path, hunk_idx: usize) {
+        // Restore = replace worktree range with base lines via undoable edit.
+        use rext_core::Edit;
+        let Some(root) = self.git_root() else { return };
+        let rel = path.to_path_buf();
+        let Some(view) = rext_core::git::hunk_view(&root, &rel) else {
+            return;
+        };
+        let (Some(h), base) = (
+            view.hunks.hunks.get(hunk_idx).cloned(),
+            view.base_lines.join("\n"),
+        ) else {
+            return;
+        };
+        let _ = base;
+        let base_lines = view.base_lines;
+        // Map work range -> char offsets through the open buffer if present,
+        // else rewrite the file on disk.
+        let abs = root.join(&rel);
+        let id = self.ws.borrow_mut().open_path(&abs).ok();
+        if let Some(id) = id {
+            let saved = {
+                let mut ws = self.ws.borrow_mut();
+                let Some(hh) = ws.buffers.get_mut(&id) else {
+                    return;
+                };
+                let n_lines = hh.buffer.len_lines();
+                let n_chars = hh.buffer.len_chars();
+                let s_row = h.buffer_rows.start.min(n_lines.saturating_sub(1));
+                let s = hh.buffer.offset_of(rext_core::Point { row: s_row, column: 0 });
+                let e_row = h.buffer_rows.end.min(n_lines);
+                let e = if e_row >= n_lines {
+                    n_chars
+                } else {
+                    hh.buffer.offset_of(rext_core::Point { row: e_row, column: 0 })
+                };
+                let rep = base_lines
+                    .get(h.base_rows.clone())
+                    .map(|s| s.join("\n"))
+                    .unwrap_or_default();
+                let rep = if h.buffer_rows.is_empty() {
+                    if rep.is_empty() { String::new() } else { rep + "\n" }
+                } else if e == n_chars {
+                    rep
+                } else {
+                    rep + "\n"
+                };
+                let caret = hh.head();
+                hh.history.begin("discard hunk", caret);
+                let old = hh.buffer.slice_chars(s, e.min(n_chars));
+                hh.history.apply(&mut hh.buffer, Edit::Delete { at: s, text: old });
+                hh.history
+                    .apply(&mut hh.buffer, Edit::Insert { at: s, text: rep.clone() });
+                hh.history.commit(caret);
+                hh.buffer.save().ok()
+            };
+            let _ = saved;
+            self.ws.borrow_mut().status = "git discard hunk".into();
+            self.refresh_git();
+            self.refresh_diffs();
+            self.bump();
+            return;
+        }
+        // Not open: splice lines on disk.
+        let work = view.work_lines;
+        let mut out = work[..h.buffer_rows.start.min(work.len())].to_vec();
+        out.extend_from_slice(&base_lines[h.base_rows.start.min(base_lines.len())..h.base_rows.end.min(base_lines.len())]);
+        out.extend_from_slice(&work[h.buffer_rows.end.min(work.len())..]);
+        let text = if out.is_empty() { String::new() } else { out.join("\n") + "\n" };
+        if std::fs::write(&abs, text).is_ok() {
+            self.ws.borrow_mut().status = "git discard hunk".into();
+            self.refresh_git();
+            self.refresh_diffs();
+            self.refresh_tree();
+            self.bump();
+        }
+    }
+
+    pub fn git_commit(&self) {
+        let msg = self.git_commit_msg.get().trim().to_string();
+        if msg.is_empty() {
+            self.ws.borrow_mut().status = "no commit message".into();
+            self.bump();
+            return;
+        }
+        let amend = *self.git_amend.get();
+        let signoff = *self.git_signoff.get();
+        if !amend {
+            // Lathe "Commit Tracked": stage tracked modifications first.
+            let rels: Vec<PathBuf> = self
+                .git_entries
+                .borrow()
+                .iter()
+                .filter(|e| !e.status.is_created() && e.staging.has_unstaged())
+                .map(|e| e.path.clone())
+                .collect();
+            if !rels.is_empty() {
+                let Some(root) = self.git_root() else { return };
+                let _ = rext_core::git::stage_paths(&root, &rels);
+            }
+        }
+        self.git_op("commit", |r| {
+            rext_core::git::commit(r, &msg, amend, signoff)
+        });
+        if self.ws.borrow().status == "git commit" {
+            self.git_commit_msg.set(String::new());
+            self.git_amend.set(false);
+        }
+    }
+
+    pub fn git_stash_push(&self, kind: rext_core::git::StashKind) {
+        let msg = self.git_stash_msg.get().trim().to_string();
+        let msg = if msg.is_empty() { None } else { Some(msg) };
+        self.git_op("stash", |r| rext_core::git::stash_push(r, kind, msg.as_deref()));
+        self.git_stash_msg.set(String::new());
+    }
+
+    pub fn git_stash_pop(&self, index: usize) {
+        self.git_op("stash pop", |r| rext_core::git::stash_pop(r, index));
+    }
+
+    pub fn git_stash_apply(&self, index: usize) {
+        self.git_op("stash apply", |r| rext_core::git::stash_apply(r, index));
+    }
+
+    pub fn git_stash_drop(&self, index: usize) {
+        self.git_op("stash drop", |r| rext_core::git::stash_drop(r, index));
+    }
+
+    pub fn git_remote(&self, op: &str) {
+        let Some(root) = self.git_root() else { return };
+        self.git_remote_busy.set(true);
+        self.bump();
+        let res = match op {
+            "push" => rext_core::git::push(&root),
+            "pull" => rext_core::git::pull(&root),
+            _ => rext_core::git::fetch(&root),
+        };
+        match res {
+            Ok(out) => {
+                let first = out.lines().next().unwrap_or(op).to_string();
+                self.ws.borrow_mut().status = format!("git {op}: {first}");
+            }
+            Err(e) => self.ws.borrow_mut().status = format!("git {op} failed: {e:#}"),
+        }
+        self.git_remote_busy.set(false);
+        self.refresh_git();
+        self.refresh_diffs();
+        self.bump();
     }
 
     pub fn open_split_diff(&self) {
@@ -824,6 +1109,22 @@ pub fn use_session() -> SessionRef {
             search_filters_open: Mutable::new(false),
             search_replace_open: Mutable::new(false),
             soft_wrap: Mutable::new(std::env::var("REXT_WRAP").is_ok_and(|v| v == "1")),
+            git_entries: RefCell::new(Vec::new()),
+            git_stash: RefCell::new(Vec::new()),
+            git_head: RefCell::new(rext_core::git::HeadInfo::default()),
+            git_commit_msg: Mutable::new(String::new()),
+            git_amend: Mutable::new(false),
+            git_signoff: Mutable::new(false),
+            git_skip_hooks: Mutable::new(false),
+            git_selected: Mutable::new(None),
+            git_expanded: RefCell::new(std::collections::HashSet::new()),
+            git_collapsed: RefCell::new(std::collections::HashSet::new()),
+            git_group: Mutable::new(GitGroup::Staging),
+            git_sort: Mutable::new(GitSort::Path),
+            git_tree_view: Mutable::new(false),
+            git_remote_busy: Mutable::new(false),
+            git_stash_msg: Mutable::new(String::new()),
+            git_filter: Mutable::new(String::new()),
             syntax: SyntaxRegistry::new(),
             lsp: RefCell::new(LspManager::new()),
             lsp_enabled: Mutable::new(false),

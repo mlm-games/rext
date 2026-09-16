@@ -6,6 +6,7 @@ mod diagnostics;
 mod diff;
 mod display_map;
 mod history;
+pub mod git;
 pub mod lsp;
 mod search;
 mod selection;

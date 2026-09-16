@@ -15,6 +15,7 @@ pub const PANEL_EDITOR: PanelId = 2;
 pub const PANEL_PROBLEMS: PanelId = 3;
 pub const PANEL_TERMINAL: PanelId = 4;
 pub const PANEL_SPLIT_DIFF: PanelId = 6;
+pub const PANEL_GIT: PanelId = 7;
 
 fn default_dock() -> DockState {
     let root = DockNode {
@@ -25,7 +26,7 @@ fn default_dock() -> DockState {
             a: Box::new(DockNode {
                 id: 2,
                 kind: DockKind::Tabs {
-                    tabs: vec![PANEL_FILES],
+                    tabs: vec![PANEL_FILES, PANEL_GIT],
                     active: Some(PANEL_FILES),
                 },
             }),
@@ -70,11 +71,17 @@ pub fn EditorShell(session: SessionRef) -> View {
     let sess_prob = session.clone();
     let sess_term = session.clone();
     let sess_diff = session.clone();
+    let sess_git = session.clone();
     let panels = vec![
         DockPanel {
             id: PANEL_FILES,
             title: "Project".into(),
             content: Rc::new(move || panels::file_tree::FileTreePanel(s_files.clone())),
+        },
+        DockPanel {
+            id: PANEL_GIT,
+            title: "Git".into(),
+            content: Rc::new(move || panels::git_panel::GitPanel(sess_git.clone())),
         },
         DockPanel {
             id: PANEL_EDITOR,
