@@ -452,6 +452,7 @@ fn exec_on_handle(h: &mut BufferHandle, cmd: Cmd, extend: bool) -> bool {
         }
         Undo => {
             if let Some(c) = h.history.undo(&mut h.buffer) {
+                h.buffer.sync_dirty();
                 h.selections
                     .replace_all(&h.buffer, vec![Selection::caret(c)]);
             } else {
@@ -460,6 +461,7 @@ fn exec_on_handle(h: &mut BufferHandle, cmd: Cmd, extend: bool) -> bool {
         }
         Redo => {
             if let Some(c) = h.history.redo(&mut h.buffer) {
+                h.buffer.sync_dirty();
                 h.selections
                     .replace_all(&h.buffer, vec![Selection::caret(c)]);
             } else {
@@ -790,6 +792,27 @@ mod tests {
         assert_eq!(ws.tab_order.len(), 2);
         assert_eq!(ws.active_tab(), Some(&EditorTab::Commit { sha: "abc123".into(), file: None }));
         assert!(ws.buffers.values().any(|h| h.buffer.line(0) == "hello"));
+    }
+
+    #[test]
+    fn undo_to_save_clears_dirty() {
+        let dir = std::env::temp_dir().join(format!("rext-dirty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("f.txt");
+        std::fs::write(&path, "alpha\n").unwrap();
+        let mut ws = Workspace::new(dir.clone(), None);
+        ws.tab_order.clear();
+        ws.buffers.clear();
+        let id = ws.open_buffer(crate::buffer::Buffer::open(&path).unwrap());
+        assert!(!ws.buffers.get(&id).unwrap().buffer.dirty());
+        ws.exec_on_buffer(id, Cmd::Insert("BETA".into()), false);
+        assert!(ws.buffers.get(&id).unwrap().buffer.dirty());
+        ws.exec_on_buffer(id, Cmd::Undo, false);
+        assert!(!ws.buffers.get(&id).unwrap().buffer.dirty());
+        ws.exec_on_buffer(id, Cmd::Redo, false);
+        assert!(ws.buffers.get(&id).unwrap().buffer.dirty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

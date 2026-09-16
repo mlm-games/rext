@@ -1162,7 +1162,10 @@ fn diff_key(
     }
 }
 
-/// Flat row of the diff caret.
+/// Flat row of the diff caret. Exact Same/Add matches only — the old Del
+/// fallback matched any row of the file and shadowed exact matches later
+/// in the list (caret painted on the wrong row, edits no-op'd as Del).
+/// Pure-deletion positions have no work row; callers handle None.
 fn caret_flat_row(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow]) -> Option<usize> {
     let (path, work_row, _) = session.diff_caret()?;
     let fi = files.iter().position(|f| f.path == path)?;
@@ -1170,7 +1173,6 @@ fn caret_flat_row(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow]) ->
         FlatRow::Same { file, work_row: w, .. } | FlatRow::Add { file, work_row: w, .. } => {
             *file == fi && *w == work_row
         }
-        FlatRow::Del { file, .. } => *file == fi,
         _ => false,
     })
 }
@@ -1267,6 +1269,35 @@ fn diff_edit(
             return true;
         }
         Cmd::Cut | Cmd::Paste => {}
+        Cmd::Undo | Cmd::Redo => {
+            // Zed undo chain has no diff branch: the buffer transaction
+            // undoes, selections restore from it, and the diff caret
+            // syncs back to the buffer head (paint-follow centers it).
+            let root = session.ws.borrow().root.clone();
+            let abs = root.join(&path);
+            let id = session.ws.borrow().buffers.iter().find_map(|(id, h)| {
+                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
+            });
+            if let Some(id) = id {
+                let mut ws = session.ws.borrow_mut();
+                let changed = ws.exec_on_buffer(id, cmd, extend);
+                drop(ws);
+                if changed {
+                    session.lsp_change(id);
+                    session.refresh_diffs();
+                    let (nr, nc) = {
+                        let ws = session.ws.borrow();
+                        let h = ws.buffers.get(&id).unwrap();
+                        let head = h.head();
+                        (head.row, head.column)
+                    };
+                    session.set_diff_caret(Some((path.clone(), nr, nc)));
+                    *diff_sel.borrow_mut() = None;
+                    session.bump();
+                }
+            }
+            return true;
+        }
         _ => {}
     }
     // Text edits go to the real buffer. Deleted rows are read-only;

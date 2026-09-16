@@ -25,6 +25,9 @@ pub struct Buffer {
     rope: Rope,
     path: Option<PathBuf>,
     dirty: bool,
+    /// Disk text at last save/load (Zed saved_version equivalent): dirty
+    /// is a content comparison, so undo back to the saved text clears it.
+    saved_text: Option<String>,
     /// Monotonic; DisplayMap / UI cache keys off this.
     version: u64,
 }
@@ -36,6 +39,7 @@ impl Buffer {
             rope: Rope::new(),
             path: None,
             dirty: false,
+            saved_text: Some(String::new()),
             version: 0,
         }
     }
@@ -46,6 +50,7 @@ impl Buffer {
             rope: Rope::from_str(s),
             path: None,
             dirty: false,
+            saved_text: Some(s.to_string()),
             version: 0,
         }
     }
@@ -58,6 +63,7 @@ impl Buffer {
             rope: Rope::from_str(&text),
             path: Some(path.to_path_buf()),
             dirty: false,
+            saved_text: Some(text),
             version: 0,
         })
     }
@@ -67,7 +73,8 @@ impl Buffer {
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
         self.rope.write_to(&mut f)?;
         self.path = Some(path.to_path_buf());
-        self.dirty = false;
+        self.saved_text = Some(self.rope.to_string());
+        self.sync_dirty();
         Ok(())
     }
 
@@ -76,6 +83,15 @@ impl Buffer {
             anyhow::bail!("no path");
         };
         self.save_as(p)
+    }
+
+    /// Recompute dirtiness from content (Zed has_edits_since): call after
+    /// undo/redo so restoring the saved text clears the dot.
+    pub fn sync_dirty(&mut self) {
+        match &self.saved_text {
+            Some(saved) => self.dirty = self.rope.to_string() != *saved,
+            None => self.dirty = !self.rope.to_string().is_empty(),
+        }
     }
 
     pub fn path(&self) -> Option<&Path> {

@@ -797,118 +797,20 @@ fn hunk_matches_index(
     matches!((got, want), (Some(g), Some(w)) if g == w)
 }
 
-fn patch_for_hunk(
-    rel: &Path,
-    old_lines: &[String],
-    new_lines: &[String],
-    old_range: Range<usize>,
-    new_range: Range<usize>,
-    new_file: bool,
-    deleted_file: bool,
-) -> String {
-    const CTX: usize = 3;
-    let old_start = old_range.start.saturating_sub(CTX);
-    let old_end = (old_range.end + CTX).min(old_lines.len());
-    let (new_start, new_end) = if new_file || deleted_file {
-        (old_start, old_end)
-    } else {
-        (
-            new_range.start.saturating_sub(CTX),
-            (new_range.end + CTX).min(new_lines.len()),
-        )
-    };
-    let rel = rel.display().to_string();
-    let old_name = if new_file { "/dev/null".to_string() } else { format!("a/{rel}") };
-    let new_name = if deleted_file { "/dev/null".to_string() } else { format!("b/{rel}") };
-    let mut out = String::new();
-    out.push_str(&format!("diff --git {old_name} {new_name}\n"));
-    out.push_str(&format!("--- {old_name}\n"));
-    out.push_str(&format!("+++ {new_name}\n"));
-    let old_count = old_end - old_start;
-    let new_count = new_end - new_start;
-    out.push_str(&format!(
-        "@@ -{},{} +{},{} @@\n",
-        old_start + 1,
-        old_count,
-        new_start + 1,
-        new_count
-    ));
-    if new_file {
-        for l in &new_lines[new_start..new_end] {
-            out.push('+');
-            out.push_str(l);
-            out.push('\n');
-        }
-        return out;
-    }
-    if deleted_file {
-        for l in &old_lines[old_start..old_end] {
-            out.push('-');
-            out.push_str(l);
-            out.push('\n');
-        }
-        return out;
-    }
-    // Merge context + changed lines across the window.
-    let mut oi = old_start;
-    let mut ni = new_start;
-    let changed_old = old_range.clone();
-    let changed_new = new_range.clone();
-    while oi < old_end || ni < new_end {
-        let in_old = changed_old.contains(&oi) && oi < old_end;
-        let in_new = changed_new.contains(&ni) && ni < new_end;
-        if in_old && in_new {
-            out.push('-');
-            out.push_str(&old_lines[oi]);
-            out.push('\n');
-            out.push('+');
-            out.push_str(&new_lines[ni]);
-            out.push('\n');
-            oi += 1;
-            ni += 1;
-        } else if in_old || (oi < old_end && ni >= new_end) {
-            out.push('-');
-            out.push_str(&old_lines[oi]);
-            out.push('\n');
-            oi += 1;
-        } else if in_new || (ni < new_end && oi >= old_end) {
-            out.push('+');
-            out.push_str(&new_lines[ni]);
-            out.push('\n');
-            ni += 1;
-        } else {
-            out.push(' ');
-            out.push_str(&old_lines[oi]);
-            out.push('\n');
-            oi += 1;
-            ni += 1;
-        }
-    }
-    out
-}
-
-/// Stage (`stage=true`) or unstage one worktree hunk via `git apply`
-/// against the index. `h` comes from `compute_diff(base, work)`.
+/// Stage (`stage=true`) or unstage one worktree hunk, Zed-style: build
+/// the new index text and write the blob directly
+/// (`hash-object -w` + `update-index --cacheinfo`), no patch text.
 pub fn apply_hunk(root: &Path, rel: &Path, h: &DiffHunk, stage: bool) -> anyhow::Result<()> {
-    let repo = open_repo(root).ok_or_else(|| anyhow::anyhow!("not a git repo"))?;
     let t = file_texts(root, rel).ok_or_else(|| anyhow::anyhow!("cannot read file"))?;
     let base_lines: Vec<String> = t.base.lines().map(|s| s.to_string()).collect();
     let work_lines: Vec<String> = t.work.lines().map(|s| s.to_string()).collect();
     let index_lines: Vec<String> = t.index.lines().map(|s| s.to_string()).collect();
-    let new_file = base_lines.is_empty() && !t.in_index;
-    let patch = if stage {
-        patch_for_hunk(
-            rel,
-            &base_lines,
-            &work_lines,
-            h.base_rows.clone(),
-            h.buffer_rows.clone(),
-            new_file,
-            false,
-        )
-    } else {
-        // Unstage: revert the index hunk region to HEAD lines. Map the
-        // work hunk's base range through the base-vs-index diff.
+    // New index text: splice the hunk region.
+    let mut out: Vec<String> = if stage {
+        // Index takes the worktree hunk (base range → work lines).
+        let mut v = index_lines.clone();
+        // Map the hunk's base range through the base-vs-index diff to the
+        // index range being replaced.
         let index_buf = Buffer::from_str(&t.index);
         let idx_diff = compute_diff(&t.base, &index_buf);
         let mut shift: isize = 0;
@@ -918,21 +820,68 @@ pub fn apply_hunk(root: &Path, rel: &Path, h: &DiffHunk, stage: bool) -> anyhow:
             }
         }
         let start = (h.base_rows.start as isize + shift).max(0) as usize;
-        let len = h.base_rows.len();
-        let idx_range = start..(start + len).min(index_lines.len().saturating_add(len));
-        let deleted_file = t.work.is_empty() && work_lines.is_empty();
-        patch_for_hunk(
-            rel,
-            &index_lines,
-            &base_lines,
-            idx_range,
-            h.base_rows.clone(),
-            false,
-            deleted_file,
-        )
+        let end = (start + h.base_rows.len()).min(v.len());
+        let replacement = work_lines.get(h.buffer_rows.clone()).unwrap_or(&[]);
+        v.splice(start..end, replacement.iter().cloned());
+        v
+    } else {
+        // Index reverts the hunk region to HEAD lines.
+        let mut v = index_lines.clone();
+        let index_buf = Buffer::from_str(&t.index);
+        let idx_diff = compute_diff(&t.base, &index_buf);
+        let mut shift: isize = 0;
+        for ih in &idx_diff.hunks {
+            if ih.base_rows.end <= h.base_rows.start {
+                shift += ih.buffer_rows.len() as isize - ih.base_rows.len() as isize;
+            }
+        }
+        let start = (h.base_rows.start as isize + shift).max(0) as usize;
+        let end = (start + h.base_rows.len()).min(v.len());
+        let replacement = base_lines.get(h.base_rows.clone()).unwrap_or(&[]);
+        v.splice(start..end, replacement.iter().cloned());
+        v
     };
-    let diff = git2::Diff::from_buffer(patch.as_bytes())?;
-    repo.apply(&diff, git2::ApplyLocation::Index, None)?;
+    // Preserve trailing newline convention of the previous index text.
+    let had_trailing_nl = t.index.ends_with('\n') || t.index.is_empty();
+    let mut new_text = out.join("\n");
+    if had_trailing_nl && !new_text.is_empty() {
+        new_text.push('\n');
+    }
+    let _ = out;
+    set_index_text(root, rel, &new_text)
+}
+
+/// Write blob text straight into the index (Zed `set_index_text`):
+/// `hash-object -w --stdin` then `update-index --cacheinfo`.
+fn set_index_text(root: &Path, rel: &Path, text: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut hash = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    hash.stdin.take().unwrap().write_all(text.as_bytes())?;
+    let out = hash.wait_with_output()?;
+    if !out.status.success() {
+        anyhow::bail!("hash-object failed");
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    // File mode from the index entry, default 100644.
+    let mode = open_repo(root)
+        .and_then(|r| r.index().ok())
+        .and_then(|i| i.get_path(rel, 0).map(|e| format!("{:o}", e.mode)))
+        .unwrap_or_else(|| "100644".into());
+    let st = std::process::Command::new("git")
+        .current_dir(root)
+        .args(["update-index", "--add", "--cacheinfo", &mode, &sha, &rel.display().to_string()])
+        .stderr(Stdio::null())
+        .status()?;
+    if !st.success() {
+        anyhow::bail!("update-index failed");
+    }
     Ok(())
 }
 
