@@ -1642,10 +1642,12 @@ fn paint_unified(
                     );
                 }
                 // Word highlights inside Modified hunks (Zed, modified only).
-                if let FlatRow::Del { file, hunk, .. } = row {
-                    paint_word_diffs(scope, session, files, *file, *hunk, text, text_x, y + baseline, chrome);
+                // Paired by hunk-relative row index (Zed word_diffs), not
+                // by text equality (breaks on duplicate lines).
+                if let FlatRow::Del { file, hunk, base_row, .. } = row {
+                    paint_word_diffs(scope, files, *file, *hunk, *base_row, text, flat_idx, text_x, y + baseline, chrome, cache);
                 } else if let FlatRow::Add { file, work_row, .. } = row {
-                    paint_word_for_add(scope, session, files, *file, *work_row, text, text_x, y + baseline, chrome);
+                    paint_word_for_add(scope, files, *file, *work_row, text, flat_idx, text_x, y + baseline, chrome, cache);
                 }
                 scope.draw_text(
                     sign.to_string(),
@@ -1860,7 +1862,7 @@ fn paint_split(
                 scope.draw_rect(Rect { x: gutter_w, y, w: (left_w - gutter_w).max(0.0), h: LINE_H }, chrome.diff_deleted_bg, Px(0.0));
                 scope.draw_rect(Rect { x: gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_deleted, Px(0.0));
                 scope.draw_text(format!("{}", base_row + 1), Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline }, chrome.diff_deleted, Px(FONT_PX * 0.85));
-                paint_word_diffs(scope, session, files, *file, *hunk, text, l_text_x, y + baseline, chrome);
+                paint_word_diffs(scope, files, *file, *hunk, *base_row, text, flat_idx, l_text_x, y + baseline, chrome, cache);
                 if !text.is_empty() {
                     scope.draw_text_with_family(fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
                 }
@@ -1882,7 +1884,7 @@ fn paint_split(
                 scope.draw_text(format!("{}", work_row + 1), Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
                 scope.draw_text("+".to_string(), Vec2 { x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
                 if let FlatRow::Add { file, work_row, .. } = row {
-                    paint_word_for_add(scope, session, files, *file, *work_row, text, r_text_x, y + baseline, chrome);
+                    paint_word_for_add(scope, files, *file, *work_row, text, flat_idx, r_text_x, y + baseline, chrome, cache);
                 }
                 paint_rhs_text(scope, session, files, row, flat_idx, text, r_text_x, y + baseline, chrome, scroll, diff_sel, cache, &offsets, &caret);
             }
@@ -1943,51 +1945,55 @@ fn paint_rhs_text(
     let _ = session;
 }
 
-/// Word highlights for a Del row: per-row diff against the work row at
+/// Word highlights for a Del row: per-row diff against the Add row at
 /// the same hunk-relative index (Zed highlights word diffs; modified
-/// hunks only — the caller gates on kind).
+/// hunks only). Positions are measured, not estimated.
 fn paint_word_diffs(
     scope: &mut DrawScope,
-    _session: &SessionRef,
     files: &[FileDiff],
     file: usize,
     hi: usize,
+    base_row: usize,
     row_text: &str,
+    flat_idx: usize,
     text_x: f32,
     baseline_y: f32,
     chrome: &crate::chrome::EditorChrome,
+    cache: &mut LineMetricsCache,
 ) {
     let Some(f) = files.get(file) else { return };
     let Some(h) = f.hunks.get(hi) else { return };
     if h.kind != rext_core::HunkKind::Modified {
         return;
     }
-    let del_rows: Vec<String> = f.rows.iter().filter_map(|r| match r {
-        DiffRow::Del { text, hunk, .. } if *hunk == hi => Some(text.clone()),
-        _ => None,
-    }).collect();
-    let add_rows: Vec<String> = f.rows.iter().filter_map(|r| match r {
-        DiffRow::Add { text, .. } => Some(text.clone()),
-        _ => None,
-    }).collect();
-    let idx = del_rows.iter().position(|t| t == row_text).unwrap_or(0);
-    let work_row = add_rows.get(idx).cloned().unwrap_or_default();
-    let (ranges, _) = rext_core::word_ranges(row_text, &work_row);
-    paint_word_rects(scope, ranges, text_x, baseline_y, chrome.diff_word_deleted_bg);
+    let rel_idx = base_row.saturating_sub(h.base_rows.start);
+    // Counterpart Add row: same hunk-relative index into the work range.
+    let counterpart_wr = h.buffer_rows.start + rel_idx.min(h.buffer_rows.len().saturating_sub(1).max(0));
+    let counterpart = if h.buffer_rows.is_empty() {
+        String::new()
+    } else {
+        f.rows.iter().find_map(|r| match r {
+            DiffRow::Add { text, work_row, .. } if *work_row == counterpart_wr => Some(text.clone()),
+            _ => None,
+        }).unwrap_or_default()
+    };
+    let (ranges, _) = rext_core::word_ranges(row_text, &counterpart);
+    paint_word_rects(scope, row_text, ranges, flat_idx, text_x, baseline_y, chrome.diff_word_deleted_bg, cache);
 }
 
-/// Word highlights for an Add row: per-row diff against the base row at
+/// Word highlights for an Add row: per-row diff against the Del row at
 /// the same hunk-relative index.
 fn paint_word_for_add(
     scope: &mut DrawScope,
-    _session: &SessionRef,
     files: &[FileDiff],
     file: usize,
     work_row: usize,
     text: &str,
+    flat_idx: usize,
     text_x: f32,
     baseline_y: f32,
     chrome: &crate::chrome::EditorChrome,
+    cache: &mut LineMetricsCache,
 ) {
     let Some(f) = files.get(file) else { return };
     let Some(hi) = f.hunks.iter().position(|h| h.buffer_rows.contains(&work_row)) else { return };
@@ -1995,32 +2001,46 @@ fn paint_word_for_add(
     if h.kind != rext_core::HunkKind::Modified {
         return;
     }
-    let idx = f.rows.iter().filter_map(|r| match r {
-        DiffRow::Add { text: t, .. } => Some(t.clone()),
+    let rel_idx = work_row.saturating_sub(h.buffer_rows.start);
+    let base_row = h.base_rows.start + rel_idx.min(h.base_rows.len().saturating_sub(1).max(0));
+    let counterpart = f.rows.iter().find_map(|r| match r {
+        DiffRow::Del { text: t, hunk, base_row: b, .. } if *hunk == hi && *b == base_row => Some(t.clone()),
         _ => None,
-    }).position(|t| t == *text).unwrap_or(0);
-    let base_row = f.rows.iter().filter_map(|r| match r {
-        DiffRow::Del { text: t, hunk, .. } if *hunk == hi => Some(t.clone()),
-        _ => None,
-    }).nth(idx).unwrap_or_default();
-    let (_, row_ranges) = rext_core::word_ranges(&base_row, text);
-    paint_word_rects(scope, row_ranges, text_x, baseline_y, chrome.diff_word_added_bg);
+    }).unwrap_or_default();
+    let (_, row_ranges) = rext_core::word_ranges(&counterpart, text);
+    paint_word_rects(scope, text, row_ranges, flat_idx, text_x, baseline_y, chrome.diff_word_added_bg, cache);
 }
 
+/// Word rects at measured advances (Zed display-converter positions).
+/// Ranges are byte offsets; convert to char cols for the metrics.
 fn paint_word_rects(
     scope: &mut DrawScope,
+    text: &str,
     ranges: Vec<std::ops::Range<usize>>,
+    flat_idx: usize,
     text_x: f32,
     baseline_y: f32,
     color: Color,
+    cache: &mut LineMetricsCache,
 ) {
-    let adv = FONT_PX * 0.6;
+    if ranges.is_empty() || text.is_empty() {
+        return;
+    }
+    let byte_to_char = |b: usize| text[..b.min(text.len())].chars().count();
+    let m = cache.metrics(3, flat_idx, text, FONT_PX);
     for r in ranges {
+        let s = byte_to_char(r.start).min(text.chars().count());
+        let e = byte_to_char(r.end).min(text.chars().count());
+        if s >= e {
+            continue;
+        }
+        let x0 = text_x + LineMetricsCache::x_for_col(m, s);
+        let x1 = text_x + LineMetricsCache::x_for_col(m, e);
         scope.draw_rect(
             Rect {
-                x: text_x + r.start as f32 * adv,
+                x: x0,
                 y: baseline_y + (FONT_PX - LINE_H) * 0.5,
-                w: ((r.end - r.start) as f32 * adv).max(2.0),
+                w: (x1 - x0).max(2.0),
                 h: LINE_H,
             },
             color,

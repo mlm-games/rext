@@ -10,6 +10,27 @@ material_symbols! {
     add: '\u{E145}',
 }
 
+/// Zed `ProjectDiff::is_dirty`: true when any buffer shown in the tab
+/// has unsaved edits. Commit/stash changeviews are read-only (never
+/// dirty); search tabs never dirty.
+fn diff_tab_dirty(ws: &rext_core::Workspace, tab: &rext_core::EditorTab) -> bool {
+    use rext_core::EditorTab;
+    match tab {
+        EditorTab::File(_) | EditorTab::Search(_) => false,
+        EditorTab::Commit { .. } | EditorTab::Stash { .. } => false,
+        EditorTab::Uncommitted | EditorTab::Staged | EditorTab::Unstaged => {
+            // Any dirty buffer under the root counts (the tab shows all
+            // changed files; a dirty buffer is necessarily one of them
+            // or becomes one on save).
+            ws.buffers.values().any(|h| h.buffer.dirty() && h.buffer.path().is_some())
+        }
+        EditorTab::Solo(path) => {
+            let abs = ws.root.join(path);
+            ws.buffers.values().any(|h| h.buffer.path() == Some(abs.as_path()) && h.buffer.dirty())
+        }
+    }
+}
+
 pub fn TabBar(session: SessionRef) -> View {
     let th = theme();
     let tabs: Vec<(String, bool, bool, bool)> = {
@@ -23,7 +44,9 @@ pub fn TabBar(session: SessionRef) -> View {
                         ws.buffers.get(id).map(|h| h.buffer.title()).unwrap_or_else(|| "untitled".into()),
                         ws.buffers.get(id).map(|h| h.buffer.dirty()).unwrap_or(false),
                     ),
-                    other => (other.title(&ws), false),
+                    // Zed ProjectDiff::is_dirty: the tab is dirty when any
+                    // constituent buffer is dirty.
+                    other => (other.title(&ws), diff_tab_dirty(&ws, other)),
                 };
                 (title, dirty, i == ws.active, matches!(tab, rext_core::EditorTab::File(_)))
             })
