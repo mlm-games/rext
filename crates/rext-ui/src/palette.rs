@@ -48,7 +48,7 @@ pub fn CommandPalette(session: SessionRef) -> View {
             .fill_max_size()
             .background(Color::from_rgba(0, 0, 0, 140))
             .on_click(move || s_scrim.palette_open.set(false))),
-        Box(Modifier::new()
+        Column(Modifier::new()
             .fill_max_size()
             .align_items(AlignItems::CENTER)
             .justify_content(JustifyContent::FLEX_START)
