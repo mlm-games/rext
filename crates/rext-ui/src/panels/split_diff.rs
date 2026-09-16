@@ -362,6 +362,275 @@ fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<Flat
     out
 }
 
+/// Split-view row: Zed pairs LHS base excerpts with RHS work excerpts so a
+/// modified line shares one screen row on both sides (5248 ↔ 5305), instead
+/// of stacking Del blocks above Add blocks.
+#[derive(Clone)]
+enum SplitRow {
+    Header(PathBuf),
+    Gap { file: usize, gap: usize, hidden: Vec<(String, usize, usize)> },
+    Same { text: String, file: usize, work_row: usize, base_row: usize },
+    Change { del: Option<DelSide>, add: Option<AddSide> },
+}
+
+#[derive(Clone)]
+struct DelSide {
+    text: String,
+    file: usize,
+    hunk: usize,
+    base_row: usize,
+}
+
+#[derive(Clone)]
+struct AddSide {
+    text: String,
+    file: usize,
+    work_row: usize,
+}
+
+/// Zip flat Del/Add runs per hunk into shared screen rows (Zed LHS/RHS
+/// excerpt pairing). Same/Header/Gap pass through; leftover dels (pure
+/// deletion) and adds (pure addition) ride alone with an empty other side.
+fn pair_split(files: &[FileDiff], flat: &[FlatRow]) -> Vec<SplitRow> {
+    fn hunk_of_add(files: &[FileDiff], file: usize, work_row: usize) -> Option<usize> {
+        files
+            .get(file)?
+            .hunks
+            .iter()
+            .position(|h| h.buffer_rows.contains(&work_row))
+    }
+    let mut out = Vec::new();
+    // Pending dels per (file, hunk), in row order.
+    let mut pending: Vec<((usize, usize), DelSide)> = Vec::new();
+    let flush = |out: &mut Vec<SplitRow>, pending: &mut Vec<((usize, usize), DelSide)>| {
+        for (_, d) in pending.drain(..) {
+            out.push(SplitRow::Change { del: Some(d), add: None });
+        }
+    };
+    for r in flat {
+        match r {
+            FlatRow::FileHeader(p) => {
+                flush(&mut out, &mut pending);
+                out.push(SplitRow::Header(p.clone()));
+            }
+            FlatRow::Gap { file, gap, hidden } => {
+                flush(&mut out, &mut pending);
+                out.push(SplitRow::Gap { file: *file, gap: *gap, hidden: hidden.clone() });
+            }
+            FlatRow::Same { text, file, work_row, base_row } => {
+                flush(&mut out, &mut pending);
+                out.push(SplitRow::Same {
+                    text: text.clone(),
+                    file: *file,
+                    work_row: *work_row,
+                    base_row: *base_row,
+                });
+            }
+            FlatRow::Del { text, file, hunk, base_row } => {
+                pending.push(((*file, *hunk), DelSide {
+                    text: text.clone(),
+                    file: *file,
+                    hunk: *hunk,
+                    base_row: *base_row,
+                }));
+            }
+            FlatRow::Add { text, file, work_row } => {
+                let key = hunk_of_add(files, *file, *work_row).map(|hi| (*file, hi));
+                let pos = key.and_then(|k| pending.iter().position(|(pk, _)| *pk == k));
+                let del = pos.map(|i| pending.remove(i).1);
+                out.push(SplitRow::Change {
+                    del,
+                    add: Some(AddSide { text: text.clone(), file: *file, work_row: *work_row }),
+                });
+            }
+        }
+    }
+    flush(&mut out, &mut pending);
+    out
+}
+
+/// Right-side visible text (Zed RHS hides deleted text; del-only rows are
+/// empty, marked by a gutter pill instead).
+fn split_right_text(r: &SplitRow) -> String {
+    match r {
+        SplitRow::Header(p) => p.display().to_string(),
+        SplitRow::Same { text, .. } => text.clone(),
+        SplitRow::Change { add, .. } => add.as_ref().map(|a| a.text.clone()).unwrap_or_default(),
+        SplitRow::Gap { hidden, .. } => format!("{} unchanged lines", hidden.len()),
+    }
+}
+
+/// Char offset of (pair row, col) in right-side space.
+fn split_offset(pairs: &[SplitRow], row: usize, col: usize) -> usize {
+    let mut off = 0usize;
+    for (i, r) in pairs.iter().enumerate() {
+        let len = split_right_text(r).chars().count();
+        if i == row {
+            return off + col.min(len);
+        }
+        off += len + 1;
+    }
+    off
+}
+
+/// (pair row, col) at a right-side offset.
+fn split_point_at(pairs: &[SplitRow], off: usize) -> Option<(usize, usize)> {
+    let mut cur = 0usize;
+    for (i, r) in pairs.iter().enumerate() {
+        let len = split_right_text(r).chars().count();
+        if off <= cur + len {
+            return Some((i, (off - cur).min(len)));
+        }
+        cur += len + 1;
+    }
+    None
+}
+
+/// Map a split-space selection to a buffer range (Zed excerpt selection
+/// → real buffer). Endpoints on del-only rows clamp to the nearest editable
+/// boundary in scan order.
+fn split_range_to_buffer(pairs: &[SplitRow], lo: usize, hi: usize) -> Option<(Point, Point)> {
+    let (r0, c0) = split_point_at(pairs, lo)?;
+    let (r1, c1) = split_point_at(pairs, hi)?;
+    let work_at = |r: usize| -> Option<(usize, usize)> {
+        match pairs.get(r) {
+            Some(SplitRow::Same { work_row, text, .. }) => Some((*work_row, text.chars().count())),
+            Some(SplitRow::Change { add: Some(a), .. }) => {
+                Some((a.work_row, a.text.chars().count()))
+            }
+            _ => None,
+        }
+    };
+    let (sr, sc) = match work_at(r0) {
+        Some((w, len)) => (w, c0.min(len)),
+        None => {
+            let nr = (r0..pairs.len()).find(|&i| work_at(i).is_some())?;
+            (work_at(nr)?.0, 0)
+        }
+    };
+    let (er, ec) = match work_at(r1) {
+        Some((w, len)) => (w, c1.min(len)),
+        None => {
+            let nr = (0..=r1).rev().find(|&i| work_at(i).is_some())?;
+            let (w, len) = work_at(nr)?;
+            (w, if nr == r0 { c0.min(len) } else { len })
+        }
+    };
+    let s = Point { row: sr, column: sc };
+    let e = Point { row: er, column: ec };
+    Some(if (sr, sc) <= (er, ec) { (s, e) } else { (e, s) })
+}
+
+fn split_slice(pairs: &[SplitRow], lo: usize, hi: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut off = 0usize;
+    for r in pairs {
+        let t = split_right_text(r);
+        let len = t.chars().count();
+        let s = lo.saturating_sub(off);
+        let e = hi.saturating_sub(off).min(len);
+        if s < e {
+            parts.push(t.chars().skip(s).take(e - s).collect());
+        }
+        off += len + 1;
+        if off >= hi {
+            break;
+        }
+    }
+    parts.join("\n")
+}
+
+/// Pair row of the diff caret (work-side only; del-only rows carry no caret).
+fn caret_pair_row(session: &SessionRef, files: &[FileDiff], pairs: &[SplitRow]) -> Option<usize> {
+    let (path, work_row, _) = session.diff_caret()?;
+    let fi = files.iter().position(|f| f.path == path)?;
+    pairs.iter().position(|r| match r {
+        SplitRow::Same { file, work_row: w, .. } => *file == fi && *w == work_row,
+        SplitRow::Change { add: Some(a), .. } => a.file == fi && a.work_row == work_row,
+        _ => false,
+    })
+}
+
+/// Hunk index + file for a pair row.
+fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
+    match pairs.get(row)? {
+        SplitRow::Change { del: Some(d), .. } => Some((d.file, d.hunk)),
+        SplitRow::Change { del: None, add: Some(a) } => {
+            files
+                .get(a.file)?
+                .hunks
+                .iter()
+                .position(|h| h.buffer_rows.contains(&a.work_row))
+                .map(|hi| (a.file, hi))
+        }
+        SplitRow::Change { del: None, add: None } => None,
+        SplitRow::Same { file, work_row, .. } => {
+            files.get(*file)?.hunks.iter().position(|h| {
+                h.buffer_rows.contains(work_row)
+                    || (!h.buffer_rows.is_empty()
+                        && *work_row >= h.buffer_rows.start.saturating_sub(CTX)
+                        && *work_row < h.buffer_rows.end + CTX)
+            }).map(|hi| (*file, hi))
+        }
+        _ => None,
+    }
+}
+
+/// Nearest editable (Same / Change-with-add) pair row at/around `row`.
+fn nearest_editable_pair(pairs: &[SplitRow], row: usize) -> Option<(usize, usize, usize)> {
+    let at = |i: usize| match pairs.get(i) {
+        Some(SplitRow::Same { file, work_row, .. }) => Some((*file, *work_row, 0)),
+        Some(SplitRow::Change { add: Some(a), .. }) => {
+            Some((a.file, a.work_row, a.text.chars().count()))
+        }
+        _ => None,
+    };
+    if row < pairs.len() {
+        if let Some(hit) = at(row) {
+            return Some(hit);
+        }
+        let mut d = 1usize;
+        while row + d < pairs.len() || d <= row {
+            if row + d < pairs.len() {
+                if let Some(hit) = at(row + d) {
+                    return Some(hit);
+                }
+            }
+            if d <= row {
+                if let Some(hit) = at(row - d) {
+                    return Some(hit);
+                }
+            }
+            d += 1;
+            if d > pairs.len() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+fn pair_work_col(r: &SplitRow) -> (usize, usize) {
+    match r {
+        SplitRow::Same { work_row, text, .. } => (*work_row, text.chars().count()),
+        SplitRow::Change { add: Some(a), .. } => (a.work_row, 0),
+        _ => (0, 0),
+    }
+}
+
+/// Keep the split caret visible with Fit semantics (Zed autoscroll on
+/// caret motion — never fights wheel position, only reveals).
+fn fit_split_visible(
+    session: &SessionRef,
+    files: &[FileDiff],
+    pairs: &[SplitRow],
+    scroll: &Rc<Cell<usize>>,
+) {
+    let vis = session.diff_vis_rows.with(|v| *v).max(1);
+    if let Some(row) = caret_pair_row(session, files, pairs) {
+        scroll.set(fit_row(scroll.get(), vis, row));
+    }
+}
 /// Hunk index + file for the flat row (Del/Add rows carry it; Same rows
 /// resolve via work_row → hunk containing it).
 fn hunk_at(files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, usize)> {
@@ -541,6 +810,7 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     let s_open_move = session.clone();
     let m_hit_move = metrics.clone();
     let s_scroll = scroll.clone();
+    let s_scroll_mode = session.clone();
     let f_wheel = files.clone();
     let e_wheel = expanded.clone();
     let s_key = session.clone();
@@ -563,6 +833,7 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
 
     // Map a flat row + x offset to (file, work row, column).
     // `x_shift` moves into the right pane in split mode (0 = unified).
+    // Split mode hit-tests paired screen rows; unified uses flat rows.
     let hit_for = {
         let m_hit2 = m_hit_down.clone();
         move |f_hit: &Rc<Vec<FileDiff>>, e_hit: &RefCell<HashSet<(PathBuf, usize)>>, s_hit: &Cell<usize>, x: f32, y: f32, x_shift: f32| -> Option<(usize, usize, usize)> {
@@ -570,6 +841,24 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             let row = (y / LINE_H) as usize + s_hit.get();
             let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
             let local_x = (x - x_shift - gutter_w - TEXT_PAD).max(0.0);
+            if x_shift > 0.0 {
+                let pairs = pair_split(f_hit, &flat);
+                return match pairs.get(row) {
+                    Some(SplitRow::Same { text, file, work_row, .. }) => {
+                        let mut mc = m_hit2.borrow_mut();
+                        let m = mc.metrics(1, row, text, FONT_PX);
+                        let col = LineMetricsCache::col_for_x(m, local_x).min(text.chars().count());
+                        Some((*file, *work_row, col))
+                    }
+                    Some(SplitRow::Change { add: Some(a), .. }) => {
+                        let mut mc = m_hit2.borrow_mut();
+                        let m = mc.metrics(1, row, &a.text, FONT_PX);
+                        let col = LineMetricsCache::col_for_x(m, local_x).min(a.text.chars().count());
+                        Some((a.file, a.work_row, col))
+                    }
+                    _ => None,
+                };
+            }
             match flat.get(row) {
                 Some(FlatRow::Same { text, file, work_row, .. })
                 | Some(FlatRow::Add { text, file, work_row, .. }) => {
@@ -600,7 +889,14 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             .on_scroll(move |delta: Vec2| {
                 let rows = (delta.y / LINE_H).round() as isize;
                 if rows != 0 {
-                    let max = flatten(&f_wheel, &e_wheel.borrow()).len().saturating_sub(1);
+                    // Split scrolls paired screen rows, not flat rows.
+                    let flat = flatten(&f_wheel, &e_wheel.borrow());
+                    let len = if *s_scroll_mode.diff_split.get() {
+                        pair_split(&f_wheel, &flat).len()
+                    } else {
+                        flat.len()
+                    };
+                    let max = len.saturating_sub(1);
                     let cur = s_scroll.get() as isize;
                     s_scroll.set((cur + rows).clamp(0, max as isize) as usize);
                     repose_core::request_frame();
@@ -625,15 +921,16 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 // left of the divider only expand gaps / open file headers.
                 if split_mode && ev.position.x < div_x - 6.0 {
                     let flat = flatten(&f_down, &e_down.borrow());
+                    let pairs = pair_split(&f_down, &flat);
                     let row = (ev.position.y / LINE_H) as usize + s_down.get();
-                    match flat.get(row).cloned() {
-                        Some(FlatRow::Gap { file, gap, .. }) => {
+                    match pairs.get(row).cloned() {
+                        Some(SplitRow::Gap { file, gap, .. }) => {
                             let key = f_down[file].path.clone();
                             e_down.borrow_mut().insert((key, gap));
                             repose_core::request_frame();
                             ev.consume();
                         }
-                        Some(FlatRow::FileHeader(path)) => {
+                        Some(SplitRow::Header(path)) => {
                             let root = s_open_down.ws.borrow().root.clone();
                             s_open_down.open_file(&root.join(&path));
                             ev.consume();
@@ -647,25 +944,41 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
                 if ev.position.x - x_shift < gutter_w {
                     let row = (ev.position.y / LINE_H) as usize + s_down.get();
-                    if let Some((file, hi)) = hunk_at(&f_down, &flat, row) {
+                    let hit = if split_mode {
+                        let pairs = pair_split(&f_down, &flat);
+                        hunk_at_pair(&f_down, &pairs, row)
+                    } else {
+                        hunk_at(&f_down, &flat, row)
+                    };
+                    if let Some((file, hi)) = hit {
                         hunk_button_click(&s_open_down, &f_down, file, hi, ev.position.x - x_shift);
                         return;
                     }
                 }
                 let row = (ev.position.y / LINE_H) as usize + s_down.get();
-                match flat.get(row).cloned() {
-                    Some(FlatRow::Gap { file, gap, .. }) => {
+                // Gap/header rows behave identically in both modes (split Gap
+                // and Header share flat's file/gap/path payload).
+                let gap_hit = {
+                    let r = flat.get(row).cloned();
+                    match r {
+                        Some(FlatRow::Gap { file, gap, .. }) => Some((false, file, gap, PathBuf::new())),
+                        Some(FlatRow::FileHeader(p)) => Some((true, 0, 0, p)),
+                        _ => None,
+                    }
+                };
+                match gap_hit {
+                    Some((false, file, gap, _)) => {
                         let key = f_down[file].path.clone();
                         e_down.borrow_mut().insert((key, gap));
                         repose_core::request_frame();
                         ev.consume();
                     }
-                    Some(FlatRow::FileHeader(path)) => {
+                    Some((true, _, _, path)) => {
                         let root = s_open_down.ws.borrow().root.clone();
                         s_open_down.open_file(&root.join(&path));
                         ev.consume();
                     }
-                    _ => {
+                    None => {
                         // Caret into the working-copy text (Zed excerpt caret).
                         // Shift+click extends without re-arming drag; plain
                         // click places the caret without selecting.
@@ -680,11 +993,12 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                             // Anchor for a potential drag (Zed press anchor).
                             // Plain click: caret only — diff_sel stays None
                             // until the pointer actually moves. Split mode
-                            // paints in rhs space (Del hidden), so the
+                            // paints in paired right-side space, so the
                             // anchor must live there too.
                             let split_anchor = *s_open_down.diff_split.get();
                             let off = if split_anchor {
-                                rhs_flat_offset(&flat, row, col)
+                                let pairs = pair_split(&f_down, &flat);
+                                split_offset(&pairs, row, col)
                             } else {
                                 flat_offset(&flat, row, col)
                             };
@@ -700,7 +1014,14 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                                 *sel_down.borrow_mut() = None;
                             }
                             ev.consume();
-                        } else if let Some((file, work_row, col)) = nearest_editable(&f_down, &flat, row) {
+                        } else {
+                            let near = if split_mode {
+                                let pairs = pair_split(&f_down, &flat);
+                                nearest_editable_pair(&pairs, row)
+                            } else {
+                                nearest_editable(&f_down, &flat, row)
+                            };
+                            if let Some((file, work_row, col)) = near {
                             // Del/header/gutter clicks: land on the nearest
                             // editable row instead of killing the caret.
                             if !ev.modifiers.shift {
@@ -711,9 +1032,10 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                             place_real_caret(&s_open_down, &path, work_row, col, false);
                             *sel_down.borrow_mut() = None;
                             ev.consume();
-                        } else {
-                            s_open_down.set_diff_caret(None);
-                            *sel_down.borrow_mut() = None;
+                            } else {
+                                s_open_down.set_diff_caret(None);
+                                *sel_down.borrow_mut() = None;
+                            }
                         }
                     }
                 }
@@ -741,19 +1063,37 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let div_x = s_open_move.diff_pane_w.with(|v| *v) * split_ratio(&s_open_move);
                 let x_shift = if split_mode { div_x + DIV_W } else { 0.0 };
                 let flat = flatten(&f_move, &e_move.borrow());
-                let row = ((ev.position.y / LINE_H) as usize + s_move.get()).min(flat.len().saturating_sub(1));
+                // Split drags index paired screen rows; unified uses flat.
                 let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
                 let local_x = (ev.position.x - x_shift - gutter_w - TEXT_PAD).max(0.0);
-                let (text, file, work_row) = match flat.get(row) {
-                    Some(FlatRow::Same { text, file, work_row, .. }) => (text.clone(), *file, *work_row),
-                    Some(FlatRow::Add { text, file, work_row, .. }) => (text.clone(), *file, *work_row),
-                    _ => return,
+                let (text, file, work_row, row) = if split_mode {
+                    let pairs = pair_split(&f_move, &flat);
+                    let row = ((ev.position.y / LINE_H) as usize + s_move.get()).min(pairs.len().saturating_sub(1));
+                    match pairs.get(row) {
+                        Some(SplitRow::Same { text, file, work_row, .. }) => {
+                            (text.clone(), *file, *work_row, row)
+                        }
+                        Some(SplitRow::Change { add: Some(a), .. }) => {
+                            (a.text.clone(), a.file, a.work_row, row)
+                        }
+                        _ => return,
+                    }
+                } else {
+                    let row = ((ev.position.y / LINE_H) as usize + s_move.get()).min(flat.len().saturating_sub(1));
+                    match flat.get(row) {
+                        Some(FlatRow::Same { text, file, work_row, .. })
+                        | Some(FlatRow::Add { text, file, work_row, .. }) => {
+                            (text.clone(), *file, *work_row, row)
+                        }
+                        _ => return,
+                    }
                 };
                 let mut mc = m_hit_move.borrow_mut();
                 let m = mc.metrics(1, row, &text, FONT_PX);
                 let col = LineMetricsCache::col_for_x(m, local_x).min(text.chars().count());
                 let off = if split_mode {
-                    rhs_flat_offset(&flat, row, col)
+                    let pairs = pair_split(&f_move, &flat);
+                    split_offset(&pairs, row, col)
                 } else {
                     flat_offset(&flat, row, col)
                 };
@@ -781,24 +1121,36 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             let flat = flatten(&f_paint, &e_paint.borrow());
             let vis = (scope.size.height / LINE_H).ceil() as usize + 1;
             sess_paint.diff_vis_rows.set(vis);
+            let split_mode = *sess_paint.diff_split.get();
+            // Split paint indexes paired screen rows, not flat rows: the
+            // caret/scroll math must use the same space or every row after
+            // the first Del hunk is off by the pairing.
+            let pairs;
+            let caret_row = if split_mode {
+                pairs = pair_split(&f_paint, &flat);
+                caret_pair_row(&sess_paint, &f_paint, &pairs)
+            } else {
+                caret_flat_row(&sess_paint, &f_paint, &flat)
+            };
             // Zed autoscroll request: center the caret only when it moved
             // (tab open, hunk jump). Wheel position is never yanked back.
             let caret_now = sess_paint.diff_caret();
             if caret_now != *followed.borrow() {
                 *followed.borrow_mut() = caret_now;
-                if let Some(row) = caret_flat_row(&sess_paint, &f_paint, &flat) {
+                if let Some(row) = caret_row {
                     let cur = s_paint.get();
                     if row < cur || row >= cur + vis {
                         s_paint.set(row.saturating_sub(vis / 2));
                     }
                 }
             }
-            if *sess_paint.diff_split.get() {
+            if split_mode {
+                let pairs = pair_split(&f_paint, &flat);
                 paint_split(
                     scope,
                     &sess_paint,
                     &f_paint,
-                    &flat,
+                    &pairs,
                     &chrome,
                     s_paint.get(),
                     &sel_paint.borrow().clone(),
@@ -869,13 +1221,6 @@ fn flat_offset(flat: &[FlatRow], row: usize, col: usize) -> usize {
     row_offset(flat, row, col, flat_text)
 }
 
-/// Right-pane offsets for split mode (Zed RHS hides deleted text; Del
-/// rows are zero-width). Unified paint and split paint must use the same
-/// space as the press/move handlers or the wash drifts right.
-fn rhs_flat_offset(flat: &[FlatRow], row: usize, col: usize) -> usize {
-    row_offset(flat, row, col, rhs_text)
-}
-
 fn row_offset(flat: &[FlatRow], row: usize, col: usize, text_of: fn(&FlatRow) -> String) -> usize {
     let mut off = 0usize;
     for (i, r) in flat.iter().enumerate() {
@@ -888,12 +1233,11 @@ fn row_offset(flat: &[FlatRow], row: usize, col: usize, text_of: fn(&FlatRow) ->
     off
 }
 
-/// (flat row, col) at a flat-space offset (mode-aware lengths).
-fn flat_point_at(flat: &[FlatRow], split: bool, off: usize) -> Option<(usize, usize)> {
-    let text_of: fn(&FlatRow) -> String = if split { rhs_text } else { flat_text };
+/// (flat row, col) at a flat-space offset (unified lengths).
+fn flat_point_at(flat: &[FlatRow], off: usize) -> Option<(usize, usize)> {
     let mut cur = 0usize;
     for (i, r) in flat.iter().enumerate() {
-        let len = text_of(r).chars().count();
+        let len = flat_text(r).chars().count();
         if off <= cur + len {
             return Some((i, (off - cur).min(len)));
         }
@@ -905,14 +1249,9 @@ fn flat_point_at(flat: &[FlatRow], split: bool, off: usize) -> Option<(usize, us
 /// Map a flat-space selection to a buffer range (Zed excerpt selection
 /// → real buffer). Non-editable endpoints clamp to the nearest editable
 /// boundary in scan order. Returns buffer (start, end) points.
-fn flat_range_to_buffer(
-    flat: &[FlatRow],
-    split: bool,
-    lo: usize,
-    hi: usize,
-) -> Option<(Point, Point)> {
-    let (r0, c0) = flat_point_at(flat, split, lo)?;
-    let (r1, c1) = flat_point_at(flat, split, hi)?;
+fn flat_range_to_buffer(flat: &[FlatRow], lo: usize, hi: usize) -> Option<(Point, Point)> {
+    let (r0, c0) = flat_point_at(flat, lo)?;
+    let (r1, c1) = flat_point_at(flat, hi)?;
     let work_at = |r: usize| -> Option<(usize, usize)> {
         match flat.get(r) {
             Some(FlatRow::Same { work_row, text, .. })
@@ -1063,8 +1402,19 @@ fn diff_key(
                 session.diff_restore_armed.set(false);
                 if let Some((p, _, _)) = session.diff_caret() {
                     let flat = flatten(files, &expanded.borrow());
-                    let row = caret_flat_row(session, files, &flat).unwrap_or(0);
-                    if let Some((file, hi)) = hunk_at(files, &flat, row) {
+                    let row = if *session.diff_split.get() {
+                        let pairs = pair_split(files, &flat);
+                        caret_pair_row(session, files, &pairs).unwrap_or(0)
+                    } else {
+                        caret_flat_row(session, files, &flat).unwrap_or(0)
+                    };
+                    let hit = if *session.diff_split.get() {
+                        let pairs = pair_split(files, &flat);
+                        hunk_at_pair(files, &pairs, row)
+                    } else {
+                        hunk_at(files, &flat, row)
+                    };
+                    if let Some((file, hi)) = hit {
                         session.git_discard_hunk(&files[file].path, hi);
                         let _ = p;
                         return true;
@@ -1078,14 +1428,33 @@ fn diff_key(
     let Some(act) = keymap::translate(ev, page_rows) else {
         return false;
     };
-    // Caret position in flat space (falls back to first hunk).
+    let split = *session.diff_split.get();
+    // Caret position in the painted row space: paired screen rows in split
+    // mode (falls back to first hunk).
     let flat = flatten(files, &expanded.borrow());
-    let caret_row = caret_flat_row(session, files, &flat).unwrap_or_else(|| {
-        flat.iter().position(|r| matches!(r, FlatRow::Del { .. } | FlatRow::Add { .. })).unwrap_or(0)
-    });
+    let pairs;
+    let caret_row = if split {
+        pairs = pair_split(files, &flat);
+        caret_pair_row(session, files, &pairs).unwrap_or_else(|| {
+            pairs.iter().position(|r| matches!(r, SplitRow::Change { .. })).unwrap_or(0)
+        })
+    } else {
+        caret_flat_row(session, files, &flat).unwrap_or_else(|| {
+            flat.iter().position(|r| matches!(r, FlatRow::Del { .. } | FlatRow::Add { .. })).unwrap_or(0)
+        })
+    };
+    // Hunk under the caret in the painted row space.
+    let hunk_under = |row: usize| -> Option<(usize, usize)> {
+        if split {
+            let pairs = pair_split(files, &flat);
+            hunk_at_pair(files, &pairs, row)
+        } else {
+            hunk_at(files, &flat, row)
+        }
+    };
     match act.app {
         Some(AppAction::GoToHunk) => {
-            if let Some((file, hi)) = hunk_at(files, &flat, caret_row) {
+            if let Some((file, hi)) = hunk_under(caret_row) {
                 go_hunk(session, files, file, hi, 1);
             } else {
                 // No hunk at caret: jump to the first hunk.
@@ -1099,7 +1468,7 @@ fn diff_key(
             true
         }
         Some(AppAction::GoToPrevHunk) => {
-            if let Some((file, hi)) = hunk_at(files, &flat, caret_row) {
+            if let Some((file, hi)) = hunk_under(caret_row) {
                 go_hunk(session, files, file, hi, -1);
             } else {
                 for (fi, f) in files.iter().enumerate() {
@@ -1113,6 +1482,24 @@ fn diff_key(
         }
         Some(AppAction::ExpandGap) => {
             // Shift+Enter: expand the gap at/after the caret (Zed ExpandExcerpts).
+            if split {
+                let pairs = pair_split(files, &flat);
+                for r in pairs.iter().skip(caret_row) {
+                    if let SplitRow::Gap { file, gap, .. } = r {
+                        expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
+                        session.bump();
+                        return true;
+                    }
+                }
+                for r in &pairs {
+                    if let SplitRow::Gap { file, gap, .. } = r {
+                        expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
+                        session.bump();
+                        return true;
+                    }
+                }
+                return false;
+            }
             for (i, r) in flat.iter().enumerate().skip(caret_row) {
                 if let FlatRow::Gap { file, gap, .. } = r {
                     expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
@@ -1132,14 +1519,14 @@ fn diff_key(
             false
         }
         Some(AppAction::StageHunk) => {
-            if let Some((file, hi)) = hunk_at(files, &flat, caret_row) {
+            if let Some((file, hi)) = hunk_under(caret_row) {
                 session.git_toggle_hunk(&files[file].path, hi, true);
                 go_hunk(session, files, file, hi, 1);
             }
             true
         }
         Some(AppAction::UnstageHunk) => {
-            if let Some((file, hi)) = hunk_at(files, &flat, caret_row) {
+            if let Some((file, hi)) = hunk_under(caret_row) {
                 session.git_toggle_hunk(&files[file].path, hi, false);
                 go_hunk(session, files, file, hi, 1);
             }
@@ -1200,10 +1587,30 @@ fn diff_edit(
         Some(i) => i,
         None => return false,
     };
-    // Split mode paints in rhs space (Del hidden); unified in flat space.
-    let text_of: fn(&FlatRow) -> String = if split { rhs_text } else { flat_text };
-    let row_off = |row: usize, col: usize| row_offset(flat, row, col, text_of);
-    let slice = |lo: usize, hi: usize| row_slice(flat, lo, hi, text_of);
+    // Space for selection offsets: split paints paired right-side text,
+    // unified paints flat text.
+    let pairs;
+    let (space_rows, pairs_opt): (usize, Option<&[SplitRow]>) = if split {
+        pairs = pair_split(files, flat);
+        (pairs.len(), Some(&pairs))
+    } else {
+        (flat.len(), None)
+    };
+    let _ = space_rows;
+    let row_off = |row: usize, col: usize| {
+        if let Some(p) = pairs_opt {
+            split_offset(p, row, col)
+        } else {
+            row_offset(flat, row, col, flat_text)
+        }
+    };
+    let slice = |lo: usize, hi: usize| {
+        if let Some(p) = pairs_opt {
+            split_slice(p, lo, hi)
+        } else {
+            row_slice(flat, lo, hi, flat_text)
+        }
+    };
     // Movements that stay inside the diff view (don't touch the buffer).
     match cmd {
         Cmd::MoveUp | Cmd::MoveDown | Cmd::MovePageUp(_) | Cmd::MovePageDown(_)
@@ -1215,21 +1622,42 @@ fn diff_edit(
             return diff_move(session, files, flat, scroll, diff_sel, cmd, extend, split);
         }
         Cmd::SelectAll => {
-            // Select the focused file's visible text.
+            // Select the focused file's visible text (paired rows in split).
             let mut start = None;
             let mut end = 0usize;
             let mut off = 0usize;
-            for r in flat {
-                let len = text_of(r).chars().count();
-                let in_file = matches!(r,
-                    FlatRow::Same { file, .. } | FlatRow::Add { file, .. } | FlatRow::Del { file, .. } if *file == fi);
-                if in_file && start.is_none() {
-                    start = Some(off);
+            if let Some(p) = pairs_opt {
+                for r in p.iter() {
+                    let len = split_right_text(r).chars().count();
+                    let in_file = match r {
+                        SplitRow::Same { file, .. } => *file == fi,
+                        SplitRow::Change { del, add } => {
+                            del.as_ref().is_some_and(|d| d.file == fi)
+                                || add.as_ref().is_some_and(|a| a.file == fi)
+                        }
+                        _ => false,
+                    };
+                    if in_file && start.is_none() {
+                        start = Some(off);
+                    }
+                    if in_file {
+                        end = off + len;
+                    }
+                    off += len + 1;
                 }
-                if in_file {
-                    end = off + len;
+            } else {
+                for r in flat {
+                    let len = flat_text(r).chars().count();
+                    let in_file = matches!(r,
+                        FlatRow::Same { file, .. } | FlatRow::Add { file, .. } | FlatRow::Del { file, .. } if *file == fi);
+                    if in_file && start.is_none() {
+                        start = Some(off);
+                    }
+                    if in_file {
+                        end = off + len;
+                    }
+                    off += len + 1;
                 }
-                off += len + 1;
             }
             if let Some(s) = start {
                 *diff_sel.borrow_mut() = Some((s, end));
@@ -1302,18 +1730,30 @@ fn diff_edit(
     }
     // Text edits go to the real buffer. Deleted rows are read-only;
     // read-only changeviews (commit/stash) swallow all edits.
-    // Del clicks land the caret on the nearest editable Same/Add row
-    // instead of clearing it (Zed excerpt caret never vanishes).
-    let flat_row = caret_flat_row(session, files, flat).unwrap_or(0);
+    // In split mode the guard indexes paired rows (del-only pairs are
+    // read-only); unified uses flat Del rows.
     let editable = files.get(fi).is_some_and(|f| f.editable);
     if !editable {
         return true;
     }
-    if matches!(flat.get(flat_row), Some(FlatRow::Del { .. })) {
-        return true; // consume: no-op like Zed's DeletedHunk regions.
-    }
-    if matches!(flat.get(flat_row), Some(FlatRow::FileHeader(_) | FlatRow::Gap { .. })) {
-        return false;
+    if split {
+        let pairs = pair_split(files, flat);
+        let pair_row = caret_pair_row(session, files, &pairs).unwrap_or(0);
+        match pairs.get(pair_row) {
+            Some(SplitRow::Change { add: None, .. }) => {
+                return true; // consume: no-op like Zed's DeletedHunk regions.
+            }
+            Some(SplitRow::Header(_) | SplitRow::Gap { .. }) => return false,
+            _ => {}
+        }
+    } else {
+        let flat_row = caret_flat_row(session, files, flat).unwrap_or(0);
+        if matches!(flat.get(flat_row), Some(FlatRow::Del { .. })) {
+            return true; // consume: no-op like Zed's DeletedHunk regions.
+        }
+        if matches!(flat.get(flat_row), Some(FlatRow::FileHeader(_) | FlatRow::Gap { .. })) {
+            return false;
+        }
     }
     // Open (silently) + apply the command to the real buffer.
     let root = session.ws.borrow().root.clone();
@@ -1349,7 +1789,13 @@ fn diff_edit(
         if let Some((a, b)) = *diff_sel.borrow() {
             let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
             if lo < hi {
-                if let Some((s, e)) = flat_range_to_buffer(flat, split, lo, hi) {
+                let mapped = if split {
+                    let pairs = pair_split(files, flat);
+                    split_range_to_buffer(&pairs, lo, hi)
+                } else {
+                    flat_range_to_buffer(flat, lo, hi)
+                };
+                if let Some((s, e)) = mapped {
                     let mut sel = Selection::caret(s);
                     sel.set_head(e, rext_core::SelectionGoal::None);
                     h.selections.replace_all(&h.buffer, vec![sel]);
@@ -1389,12 +1835,18 @@ fn diff_edit(
     session.refresh_diffs();
     session.set_diff_caret(Some((path, new_row, new_col)));
     *diff_sel.borrow_mut() = None;
-    fit_diff_visible(session, files, flat, scroll);
+    if split {
+        let pairs = pair_split(files, flat);
+        fit_split_visible(session, files, &pairs, scroll);
+    } else {
+        fit_diff_visible(session, files, flat, scroll);
+    }
     session.bump();
     true
 }
 
-/// Caret motion inside the diff view (flat rows; skips headers).
+/// Caret motion inside the diff view (paired rows in split, flat in
+/// unified; skips headers).
 fn diff_move(
     session: &SessionRef,
     files: &[FileDiff],
@@ -1412,10 +1864,36 @@ fn diff_move(
         Some(i) => i,
         None => return false,
     };
-    let cur = caret_flat_row(session, files, flat).unwrap_or(0);
-    let editable = |i: usize| matches!(flat.get(i), Some(FlatRow::Same { .. } | FlatRow::Add { .. }));
+    // Row-space text: right-side text for paired rows, flat text unified.
+    let pairs;
+    let pairs_opt: Option<&[SplitRow]> = if split {
+        pairs = pair_split(files, flat);
+        Some(&pairs)
+    } else {
+        None
+    };
+    let cur_text = |i: usize| -> String {
+        if let Some(p) = pairs_opt {
+            split_right_text(&p[i])
+        } else {
+            flat_text(&flat[i])
+        }
+    };
+    let space_len = pairs_opt.map(|p| p.len()).unwrap_or(flat.len());
+    let cur = if split {
+        caret_pair_row(session, files, pairs_opt.unwrap()).unwrap_or(0)
+    } else {
+        caret_flat_row(session, files, flat).unwrap_or(0)
+    };
+    let editable = |i: usize| {
+        if let Some(p) = pairs_opt {
+            matches!(p.get(i), Some(SplitRow::Same { .. }) | Some(SplitRow::Change { add: Some(_), .. }))
+        } else {
+            matches!(flat.get(i), Some(FlatRow::Same { .. } | FlatRow::Add { .. }))
+        }
+    };
     let next_editable = |mut i: isize, dir: isize| -> Option<usize> {
-        while i >= 0 && (i as usize) < flat.len() {
+        while i >= 0 && (i as usize) < space_len {
             if editable(i as usize) {
                 return Some(i as usize);
             }
@@ -1428,57 +1906,81 @@ fn diff_move(
         Cmd::MoveDown => next_editable(cur as isize + 1, 1),
         Cmd::MovePageUp(n) => next_editable(cur as isize - n as isize, -1),
         Cmd::MovePageDown(n) => next_editable(cur as isize + n as isize, 1),
-        Cmd::MoveDocStart => (0..flat.len()).find(|&i| editable(i)),
-        Cmd::MoveDocEnd => (0..flat.len()).rev().find(|&i| editable(i)),
+        Cmd::MoveDocStart => (0..space_len).find(|&i| editable(i)),
+        Cmd::MoveDocEnd => (0..space_len).rev().find(|&i| editable(i)),
         Cmd::MoveLeft => {
             if col > 0 {
                 session.set_diff_caret(Some((files[fi].path.clone(), work_row, col - 1)));
                 place_real_caret(session, &files[fi].path, work_row, col - 1, extend);
             } else {
                 next_editable(cur as isize - 1, -1).map(|t| {
-                    let (tw, tc) = flat_work_col(&flat[t]);
+                    let (tw, tc) = if let Some(p) = pairs_opt {
+                        pair_work_col(&p[t])
+                    } else {
+                        flat_work_col(&flat[t])
+                    };
                     session.set_diff_caret(Some((files[fi].path.clone(), tw, tc)));
                     place_real_caret(session, &files[fi].path, tw, tc, extend);
                 });
             }
-            fit_diff_visible(session, files, flat, scroll);
+            if split {
+                fit_split_visible(session, files, pairs_opt.unwrap(), scroll);
+            } else {
+                fit_diff_visible(session, files, flat, scroll);
+            }
             session.bump();
             return true;
         }
         Cmd::MoveRight => {
-            let len = flat_text(&flat[cur]).chars().count();
+            let len = cur_text(cur).chars().count();
             if col < len {
                 session.set_diff_caret(Some((files[fi].path.clone(), work_row, col + 1)));
                 place_real_caret(session, &files[fi].path, work_row, col + 1, extend);
             } else {
                 next_editable(cur as isize + 1, 1).map(|t| {
-                    let (tw, _) = flat_work_col(&flat[t]);
+                    let (tw, _) = if let Some(p) = pairs_opt {
+                        pair_work_col(&p[t])
+                    } else {
+                        flat_work_col(&flat[t])
+                    };
                     session.set_diff_caret(Some((files[fi].path.clone(), tw, 0)));
                     place_real_caret(session, &files[fi].path, tw, 0, extend);
                 });
             }
-            fit_diff_visible(session, files, flat, scroll);
+            if split {
+                fit_split_visible(session, files, pairs_opt.unwrap(), scroll);
+            } else {
+                fit_diff_visible(session, files, flat, scroll);
+            }
             session.bump();
             return true;
         }
         Cmd::MoveHome => {
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, 0)));
             place_real_caret(session, &files[fi].path, work_row, 0, extend);
-            fit_diff_visible(session, files, flat, scroll);
+            if split {
+                fit_split_visible(session, files, pairs_opt.unwrap(), scroll);
+            } else {
+                fit_diff_visible(session, files, flat, scroll);
+            }
             session.bump();
             return true;
         }
         Cmd::MoveEnd => {
-            let len = flat_text(&flat[cur]).chars().count();
+            let len = cur_text(cur).chars().count();
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, len)));
             place_real_caret(session, &files[fi].path, work_row, len, extend);
-            fit_diff_visible(session, files, flat, scroll);
+            if split {
+                fit_split_visible(session, files, pairs_opt.unwrap(), scroll);
+            } else {
+                fit_diff_visible(session, files, flat, scroll);
+            }
             session.bump();
             return true;
         }
         Cmd::MoveWordLeft | Cmd::MoveWordRight => {
             // Word motion inside the current line text.
-            let text = flat_text(&flat[cur]);
+            let text = cur_text(cur);
             let chars: Vec<char> = text.chars().collect();
             let is_word = |c: char| c.is_alphanumeric() || c == '_';
             let mut c = col;
@@ -1491,23 +1993,39 @@ fn diff_move(
             }
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, c)));
             place_real_caret(session, &files[fi].path, work_row, c, extend);
-            fit_diff_visible(session, files, flat, scroll);
+            if split {
+                fit_split_visible(session, files, pairs_opt.unwrap(), scroll);
+            } else {
+                fit_diff_visible(session, files, flat, scroll);
+            }
             session.bump();
             return true;
         }
         _ => None,
     };
     if let Some(t) = target {
-        let (tw, _) = flat_work_col(&flat[t]);
+        let (tw, _) = if let Some(p) = pairs_opt {
+            pair_work_col(&p[t])
+        } else {
+            flat_work_col(&flat[t])
+        };
         // Keep column when moving vertically (sticky like the editor).
-        let tlen = flat_text(&flat[t]).chars().count();
+        let tlen = if let Some(p) = pairs_opt {
+            split_right_text(&p[t]).chars().count()
+        } else {
+            flat_text(&flat[t]).chars().count()
+        };
         let tc = col.min(tlen);
         session.set_diff_caret(Some((files[fi].path.clone(), tw, tc)));
         place_real_caret(session, &files[fi].path, tw, tc, extend);
-        fit_diff_visible(session, files, flat, scroll);
+        if split {
+            fit_split_visible(session, files, pairs_opt.unwrap(), scroll);
+        } else {
+            fit_diff_visible(session, files, flat, scroll);
+        }
         if extend {
-            let off = if split {
-                rhs_flat_offset(flat, t, tc)
+            let off = if let Some(p) = pairs_opt {
+                split_offset(p, t, tc)
             } else {
                 flat_offset(flat, t, tc)
             };
@@ -1758,24 +2276,12 @@ fn fit_text(
     out
 }
 
-/// Right-pane visible text for selection offsets (Zed RHS hides deleted
-/// hunks: Del slots are empty, marked by a gutter pill instead).
-fn rhs_text(r: &FlatRow) -> String {
-    match r {
-        FlatRow::FileHeader(p) => p.display().to_string(),
-        FlatRow::Same { text, .. } => text.clone(),
-        FlatRow::Add { text, .. } => text.clone(),
-        FlatRow::Del { .. } => String::new(),
-        FlatRow::Gap { hidden, .. } => format!("{} unchanged lines", hidden.len()),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_split(
     scope: &mut DrawScope,
     session: &SessionRef,
     files: &[FileDiff],
-    rows: &[FlatRow],
+    pairs: &[SplitRow],
     chrome: &crate::chrome::EditorChrome,
     scroll: usize,
     diff_sel: &Option<(usize, usize)>,
@@ -1806,21 +2312,17 @@ fn paint_split(
     let caret = session.diff_caret();
     // Right-pane offsets for selection paint.
     let mut row_off = 0usize;
-    let mut offsets: Vec<usize> = Vec::with_capacity(rows.len());
-    for r in rows {
+    let mut offsets: Vec<usize> = Vec::with_capacity(pairs.len());
+    for r in pairs {
         offsets.push(row_off);
-        row_off += rhs_text(r).chars().count() + 1;
+        row_off += split_right_text(r).chars().count() + 1;
     }
 
-    // Track Del runs for the RHS pill (Zed zero-height deleted marker).
-    let mut prev_del_hunk: Option<(usize, usize)> = None;
-
-    for (i, row) in rows.iter().skip(scroll).take(visible).enumerate() {
+    for (i, row) in pairs.iter().skip(scroll).take(visible).enumerate() {
         let flat_idx = scroll + i;
         let y = i as f32 * LINE_H;
         match row {
-            FlatRow::FileHeader(path) => {
-                prev_del_hunk = None;
+            SplitRow::Header(path) => {
                 scope.draw_rect(Rect { x: 0.0, y, w, h: LINE_H }, th.surface_container_high, Px(0.0));
                 scope.draw_text(
                     path.display().to_string(),
@@ -1829,14 +2331,14 @@ fn paint_split(
                     Px(FONT_PX * 0.9),
                 );
             }
-            FlatRow::Gap { hidden, .. } => {
-                prev_del_hunk = None;
+            SplitRow::Gap { hidden, .. } => {
                 let label = format!("{} unchanged lines — click to expand", hidden.len());
                 scope.draw_text(fit_text(cache, flat_idx, &label, l_text_x, left_w, FONT_PX * 0.85), Vec2 { x: l_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
                 scope.draw_text(label, Vec2 { x: r_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
             }
-            FlatRow::Same { text, base_row, work_row, .. } => {
-                prev_del_hunk = None;
+            // Zed LHS base excerpt: unchanged lines render text on both
+            // sides (5247/5304, 5250/5307), not just line numbers.
+            SplitRow::Same { text, base_row, work_row, .. } => {
                 // Left: base line number + text, gated at the divider
                 // (panel-edge clip) so long base lines never bleed right.
                 scope.draw_text(
@@ -1853,22 +2355,34 @@ fn paint_split(
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
-                paint_rhs_text(scope, session, files, row, flat_idx, text, r_text_x, y + baseline, chrome, scroll, diff_sel, cache, &offsets, &caret);
+                paint_split_rhs(scope, files, text, flat_idx, row, r_text_x, y + baseline, chrome, diff_sel, cache, &offsets, &caret);
             }
-            FlatRow::Del { text, file, hunk, base_row, .. } => {
-                let first = prev_del_hunk != Some((*file, *hunk));
-                prev_del_hunk = Some((*file, *hunk));
-                // Left: base number, deleted wash + text, hunk controls.
-                scope.draw_rect(Rect { x: gutter_w, y, w: (left_w - gutter_w).max(0.0), h: LINE_H }, chrome.diff_deleted_bg, Px(0.0));
-                scope.draw_rect(Rect { x: gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_deleted, Px(0.0));
-                scope.draw_text(format!("{}", base_row + 1), Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline }, chrome.diff_deleted, Px(FONT_PX * 0.85));
-                paint_word_diffs(scope, files, *file, *hunk, *base_row, text, flat_idx, l_text_x, y + baseline, chrome, cache);
-                if !text.is_empty() {
-                    scope.draw_text_with_family(fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+            // Zed modified pair: old text left (red wash) + new text right
+            // (green wash) on ONE screen row (5248 ↔ 5305). Del-only rows
+            // keep the deleted wash left with a gutter pill right; add-only
+            // rows leave the left side blank.
+            SplitRow::Change { del, add } => {
+                // Left (base) side.
+                if let Some(d) = del {
+                    scope.draw_rect(Rect { x: gutter_w, y, w: (left_w - gutter_w).max(0.0), h: LINE_H }, chrome.diff_deleted_bg, Px(0.0));
+                    scope.draw_rect(Rect { x: gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_deleted, Px(0.0));
+                    scope.draw_text(format!("{}", d.base_row + 1), Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline }, chrome.diff_deleted, Px(FONT_PX * 0.85));
+                    paint_word_diffs(scope, files, d.file, d.hunk, d.base_row, &d.text, flat_idx, l_text_x, y + baseline, chrome, cache);
+                    if !d.text.is_empty() {
+                        scope.draw_text_with_family(fit_text(cache, flat_idx, d.text.as_str(), l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                    }
+                    paint_hunk_controls(scope, files, d.file, d.hunk, y, chrome);
                 }
-                paint_hunk_controls(scope, files, *file, *hunk, y, chrome);
-                // Right: Zed hides deleted text; pill marker on first row.
-                if first {
+                // Right (work) side.
+                if let Some(a) = add {
+                    scope.draw_rect(Rect { x: right_x + gutter_w, y, w: (w - right_x - gutter_w).max(0.0), h: LINE_H }, chrome.diff_added_bg, Px(0.0));
+                    scope.draw_rect(Rect { x: right_x + gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_added, Px(0.0));
+                    scope.draw_text(format!("{}", a.work_row + 1), Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
+                    scope.draw_text("+".to_string(), Vec2 { x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
+                    paint_word_for_add(scope, files, a.file, a.work_row, &a.text, flat_idx, r_text_x, y + baseline, chrome, cache);
+                    paint_split_rhs(scope, files, a.text.as_str(), flat_idx, row, r_text_x, y + baseline, chrome, diff_sel, cache, &offsets, &caret);
+                } else {
+                    // Zed zero-height deleted marker on the right gutter.
                     scope.draw_rect(
                         Rect { x: r_gutter_x + 2.0, y: y + LINE_H / 2.0 - 3.0, w: 12.0, h: 6.0 },
                         chrome.diff_deleted,
@@ -1876,37 +2390,24 @@ fn paint_split(
                     );
                 }
             }
-            FlatRow::Add { text, work_row, .. } => {
-                prev_del_hunk = None;
-                // Right: work number, added wash + highlights + text + caret.
-                scope.draw_rect(Rect { x: right_x + gutter_w, y, w: (w - right_x - gutter_w).max(0.0), h: LINE_H }, chrome.diff_added_bg, Px(0.0));
-                scope.draw_rect(Rect { x: right_x + gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_added, Px(0.0));
-                scope.draw_text(format!("{}", work_row + 1), Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
-                scope.draw_text("+".to_string(), Vec2 { x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
-                if let FlatRow::Add { file, work_row, .. } = row {
-                    paint_word_for_add(scope, files, *file, *work_row, text, flat_idx, r_text_x, y + baseline, chrome, cache);
-                }
-                paint_rhs_text(scope, session, files, row, flat_idx, text, r_text_x, y + baseline, chrome, scroll, diff_sel, cache, &offsets, &caret);
-            }
         }
     }
 
     scope.draw_rect(Rect { x: right_x + gutter_w, y: 0.0, w: 1.0, h }, chrome.border, Px(0.0));
 }
 
-/// Right-pane text + selection + caret for one row (shared by Same/Add).
+/// Right-pane text + selection + caret for one pair row (Zed RHS editor:
+/// `text` is the work-side text, `row` the whole split row for offsets).
 #[allow(clippy::too_many_arguments)]
-fn paint_rhs_text(
+fn paint_split_rhs(
     scope: &mut DrawScope,
-    session: &SessionRef,
     files: &[FileDiff],
-    row: &FlatRow,
-    flat_idx: usize,
     text: &str,
+    flat_idx: usize,
+    row: &SplitRow,
     text_x: f32,
     baseline_y: f32,
     chrome: &crate::chrome::EditorChrome,
-    _scroll: usize,
     diff_sel: &Option<(usize, usize)>,
     cache: &mut LineMetricsCache,
     offsets: &[usize],
@@ -1931,9 +2432,10 @@ fn paint_rhs_text(
     }
     if let Some((cp, cw, cc)) = caret {
         let here = match row {
-            FlatRow::Same { file, work_row, .. } | FlatRow::Add { file, work_row, .. } => {
+            SplitRow::Same { file, work_row, .. } => {
                 files[*file].path == *cp && *work_row == *cw
             }
+            SplitRow::Change { add: Some(a), .. } => a.file < files.len() && files[a.file].path == *cp && a.work_row == *cw,
             _ => false,
         };
         if here {
@@ -1942,7 +2444,6 @@ fn paint_rhs_text(
             scope.draw_rect(Rect { x: cx, y: y + 2.0, w: 2.0, h: LINE_H - 4.0 }, chrome.caret, Px(0.0));
         }
     }
-    let _ = session;
 }
 
 /// Word highlights for a Del row: per-row diff against the Add row at
@@ -2140,17 +2641,49 @@ mod tests {
     }
 
     #[test]
-    fn split_offsets_skip_deleted() {        // Split RHS hides Del text: rows after a Del hunk must not drift.
+    fn split_offsets_use_paired_rows() {
+        // Paired screen rows: the Change(beta/BETA) pair sits at pair row 2
+        // (header + alpha before it), not at flat row 3.
         let files = sample_files();
         let flat = flatten(&files, &HashSet::new());
-        // flat: 0 header, 1 Same(alpha), 2 Del(beta), 3 Add(BETA), ...
-        // unified: header(5)+1 + alpha(5)+1 = anchor of Del row = 12
+        let pairs = pair_split(&files, &flat);
         assert_eq!(flat_offset(&flat, 2, 0), 12);
-        // split: Del contributes 0 + newline: header(5)+1 + alpha(5)+1 = 12,
-        // Add row starts at 12 + 1 (Del newline) = 13
-        assert_eq!(rhs_flat_offset(&flat, 2, 0), 12);
-        assert_eq!(rhs_flat_offset(&flat, 3, 0), 13);
+        assert_eq!(split_offset(&pairs, 2, 0), "f.txt".len() + 1 + "alpha".len() + 1);
         assert_eq!(flat_offset(&flat, 3, 0), "f.txt".len() + 1 + "alpha".len() + 1 + "beta".len() + 1);
+    }
+
+    #[test]
+    fn split_pairs_modified_rows() {
+        // Zed LHS/RHS excerpt pairing: Del(beta)+Add(BETA) share ONE
+        // screen row (5248 ↔ 5305) instead of stacking.
+        let files = sample_files();
+        let flat = flatten(&files, &HashSet::new());
+        let pairs = pair_split(&files, &flat);
+        // header + Same + Change(beta/BETA) + Same + Gap + Same = 6 rows
+        assert_eq!(pairs.len(), 6);
+        assert!(matches!(&pairs[2], SplitRow::Change { del: Some(d), add: Some(a) }
+            if d.text == "beta" && a.text == "BETA"));
+        // Same rows pass through on both sides.
+        assert!(matches!(&pairs[1], SplitRow::Same { .. }));
+        // Right-side text of the pair is the work text.
+        assert_eq!(split_right_text(&pairs[2]), "BETA");
+        // Offsets live in pair space: pair row 2 follows header+alpha.
+        assert_eq!(split_offset(&pairs, 2, 0), "f.txt".len() + 1 + "alpha".len() + 1);
+        // Selection inside the pair maps back to buffer row 1.
+        let (s, e) = split_range_to_buffer(&pairs, split_offset(&pairs, 2, 1), split_offset(&pairs, 2, 3)).unwrap();
+        assert_eq!((s.row, s.column), (1, 1));
+        assert_eq!((e.row, e.column), (1, 3));
+        // Hunk lookup resolves through the pair.
+        assert_eq!(hunk_at_pair(&files, &pairs, 2), Some((0, 0)));
+        // Pure deletion rides alone with an empty right side + pill.
+        let mut dels = sample_files();
+        dels[0].rows = vec![DiffRow::Del { text: "gone".into(), hunk: 0, base_row: 0 }];
+        dels[0].hunks[0].buffer_rows = 0..0;
+        dels[0].hunks[0].base_rows = 0..1;
+        let dflat = flatten(&dels, &HashSet::new());
+        let dpairs = pair_split(&dels, &dflat);
+        assert!(matches!(&dpairs[1], SplitRow::Change { del: Some(_), add: None }));
+        assert_eq!(split_right_text(&dpairs[1]), "");
     }
 
     #[test]
@@ -2177,17 +2710,18 @@ mod tests {
         let files = sample_files();
         let flat = flatten(&files, &HashSet::new());
         // Inside the Add row: buffer row 1, cols 1..3.
-        let (s, e) = flat_range_to_buffer(&flat, false, flat_offset(&flat, 3, 1), flat_offset(&flat, 3, 3)).unwrap();
+        let (s, e) = flat_range_to_buffer(&flat, flat_offset(&flat, 3, 1), flat_offset(&flat, 3, 3)).unwrap();
         assert_eq!((s.row, s.column), (1, 1));
         assert_eq!((e.row, e.column), (1, 3));
         // Range starting inside Del clamps forward to the Add row.
         let lo = flat_offset(&flat, 2, 1);
         let hi = flat_offset(&flat, 3, 2);
-        let (s, e) = flat_range_to_buffer(&flat, false, lo, hi).unwrap();
+        let (s, e) = flat_range_to_buffer(&flat, lo, hi).unwrap();
         assert_eq!((s.row, s.column), (1, 0));
         assert_eq!((e.row, e.column), (1, 2));
-        // Split space: Del is zero-width, Add row follows directly.
-        let (s, e) = flat_range_to_buffer(&flat, true, rhs_flat_offset(&flat, 3, 0), rhs_flat_offset(&flat, 3, 4)).unwrap();
+        // Split pair space: the pair row maps straight to buffer row 1.
+        let pairs = pair_split(&files, &flat);
+        let (s, e) = split_range_to_buffer(&pairs, split_offset(&pairs, 2, 0), split_offset(&pairs, 2, 4)).unwrap();
         assert_eq!((s.row, s.column), (1, 0));
         assert_eq!((e.row, e.column), (1, 4));
     }
