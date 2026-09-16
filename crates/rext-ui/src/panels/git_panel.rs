@@ -794,6 +794,12 @@ fn remote_split_button(
     let s_menu = session.clone();
     let kind_main = kind.clone();
     Column(Modifier::new().flex_shrink(0.0)).child((
+        // Zed TopRight anchor: menu opens above the button.
+        if open {
+            remote_dropup(s_menu)
+        } else {
+            Box(Modifier::new())
+        },
         Row(Modifier::new().gap(Dp(0.0)).align_items(AlignItems::CENTER)).child((
             tip_box(
                 "git_remote_main".to_string(),
@@ -836,11 +842,6 @@ fn remote_split_button(
                 ),
             ),
         )),
-        if open {
-            remote_dropup(s_menu)
-        } else {
-            Box(Modifier::new())
-        },
     ))
 }
 
