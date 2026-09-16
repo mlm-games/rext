@@ -32,6 +32,8 @@ pub struct Session {
     pub diff_split: Mutable<bool>,
     /// Split divider ratio (Zed SplitEditorState left_ratio, 0.1–0.9).
     pub diff_split_ratio: Mutable<f32>,
+    /// Measured diff viewport rows (Zed Fit autoscroll reads this).
+    pub diff_vis_rows: Mutable<usize>,
     /// Last measured diff-canvas width (for split divider hit-testing).
     pub diff_pane_w: Mutable<f32>,
     /// Lathe Git-panel toggle target: node 2 switches to PANEL_GIT when
@@ -779,6 +781,14 @@ impl Session {
         rext_core::git::open_repo(&root).map(|_| root)
     }
 
+    /// Flush an open buffer to disk (hunk/stage ops compute from disk).
+    fn save_open_buffer(&self, abs: &Path) {
+        let mut ws = self.ws.borrow_mut();
+        if let Some((_, h)) = ws.buffers.iter_mut().find(|(_, h)| h.buffer.path() == Some(abs)) {
+            h.buffer.save().ok();
+        }
+    }
+
     pub fn git_op(&self, what: &str, f: impl FnOnce(&Path) -> anyhow::Result<()>) {
         let Some(root) = self.git_root() else {
             self.ws.borrow_mut().status = "not a git repo".into();
@@ -845,6 +855,9 @@ impl Session {
     pub fn git_toggle_hunk(&self, path: &std::path::Path, hunk_idx: usize, stage: bool) {
         let Some(root) = self.git_root() else { return };
         let rel = path.to_path_buf();
+        // Hunk patches compute from disk: flush the live buffer first so
+        // unsaved keystrokes are included (Zed saves dirty buffers first).
+        self.save_open_buffer(&root.join(&rel));
         let Some(view) = rext_core::git::hunk_view(&root, &rel) else {
             return;
         };
@@ -860,6 +873,7 @@ impl Session {
         use rext_core::Edit;
         let Some(root) = self.git_root() else { return };
         let rel = path.to_path_buf();
+        self.save_open_buffer(&root.join(&rel));
         let Some(view) = rext_core::git::hunk_view(&root, &rel) else {
             return;
         };
@@ -1208,6 +1222,7 @@ pub fn use_session() -> SessionRef {
             git_remote_menu_open: Mutable::new(false),
             diff_split: Mutable::new(true),
             diff_split_ratio: Mutable::new(0.5),
+            diff_vis_rows: Mutable::new(24),
             diff_pane_w: Mutable::new(800.0),
             git_focus_requested: Mutable::new(None),
             git_panel_shown: Mutable::new(false),

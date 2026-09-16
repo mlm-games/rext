@@ -1107,50 +1107,54 @@ fn commit_options_menu(
     ))
 }
 
-/// Zed GitPanel Changes/History tabs.
+/// Zed GitPanel Changes/History tabs: full-width halves, inactive dimmed
+/// with a bottom border, separated by a vertical divider.
 fn git_tab_bar(session: SessionRef) -> View {
     let th = theme();
     let history = *session.git_history_open.get();
+    let half = |label: &'static str, active: bool, on_click: Rc<dyn Fn()>| {
+        Column(Modifier::new()
+            .flex_grow(1.0)
+            .fill_max_height()
+            .background(if active { th.surface_container_low } else { th.surface_container_low.with_alpha_f32(0.6) })
+            .on_click(move || on_click()))
+        .child((
+            Box(Modifier::new()
+                .fill_max_width()
+                .flex_grow(1.0)
+                .align_items(AlignItems::CENTER)
+                .justify_content(JustifyContent::CENTER))
+            .child(
+                Text(label.to_string())
+                    .size(Sp(12.0))
+                    .color(if active { th.on_surface } else { th.on_surface_variant }),
+            ),
+            Box(Modifier::new()
+                .fill_max_width()
+                .height(Dp(1.0))
+                .background(if active { Color::TRANSPARENT } else { th.outline_variant })),
+        ))
+    };
+    let s_changes = session.clone();
+    let s_history = session.clone();
     Row(Modifier::new()
         .fill_max_width()
-        .height(Dp(30.0))
-        .background(th.surface_container)
-        .gap(Dp(2.0))
-        .padding(Dp(4.0)))
+        .height(Dp(32.0))
+        .background(th.surface_container))
     .child((
-        {
-            let s = session.clone();
-            Box(Modifier::new()
-                .padding(Dp(6.0))
-                .clip_rounded(Dp(6.0))
-                .background(if !history { th.secondary_container } else { Color::TRANSPARENT })
-                .on_click(move || {
-                    s.git_history_open.set(false);
-                    s.bump();
-                }))
-            .child(
-                Text("Changes".to_string())
-                    .size(Sp(11.5))
-                    .color(if !history { th.on_surface } else { th.on_surface_variant }),
-            )
-        },
-        {
-            let s = session.clone();
-            Box(Modifier::new()
-                .padding(Dp(6.0))
-                .clip_rounded(Dp(6.0))
-                .background(if history { th.secondary_container } else { Color::TRANSPARENT })
-                .on_click(move || {
-                    s.git_history_open.set(true);
-                    s.git_history_refresh();
-                    s.bump();
-                }))
-            .child(
-                Text("History".to_string())
-                    .size(Sp(11.5))
-                    .color(if history { th.on_surface } else { th.on_surface_variant }),
-            )
-        },
+        half("Changes", !history, Rc::new(move || {
+            s_changes.git_history_open.set(false);
+            s_changes.bump();
+        })),
+        Box(Modifier::new()
+            .width(Dp(1.0))
+            .fill_max_height()
+            .background(th.outline_variant)),
+        half("History", history, Rc::new(move || {
+            s_history.git_history_open.set(true);
+            s_history.git_history_refresh();
+            s_history.bump();
+        })),
     ))
 }
 

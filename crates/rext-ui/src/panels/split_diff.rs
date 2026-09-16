@@ -34,7 +34,8 @@ use crate::chrome::{layout::*, zed_chrome};
 use crate::keymap::{self, AppAction};
 use crate::metrics_cache::{CODE_FAMILY, LineMetricsCache};
 use crate::session::SessionRef;
-use crate::symbols::tip_box;
+use crate::symbols::{AppIcon, Symbols, tip_box};
+use repose_ui::TextStyle;
 
 const CTX: usize = 3;
 
@@ -458,45 +459,61 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             .size(Sp(11.0))
             .color(th.on_surface_variant),
         Spacer(),
-        // Zed DiffStyleControls: Split / Unified toggle.
+        // Zed DiffStyleControls: icon toggle (Split / Unified), joined
+        // container with the active side highlighted.
         {
             let s = s_toggle.clone();
-            tip_box(
-                "diff_style_split".to_string(),
-                "Split view (HEAD ↔ working copy)",
-                Box(Modifier::new()
-                    .padding(Dp(4.0))
-                    .clip_rounded(Dp(4.0))
-                    .background(if split { th.secondary_container } else { Color::TRANSPARENT })
-                    .on_click(move || {
-                        s.diff_split.set(true);
-                        s.bump();
-                    }))
-                .child(
-                    Text("Split".to_string())
-                        .size(Sp(10.5))
-                        .color(if split { th.on_surface } else { th.on_surface_variant }),
-                ),
-            )
-        },
-        {
-            let s = s_toggle.clone();
-            tip_box(
-                "diff_style_unified".to_string(),
-                "Unified view",
-                Box(Modifier::new()
-                    .padding(Dp(4.0))
-                    .clip_rounded(Dp(4.0))
-                    .background(if !split { th.secondary_container } else { Color::TRANSPARENT })
-                    .on_click(move || {
-                        s.diff_split.set(false);
-                        s.bump();
-                    }))
-                .child(
-                    Text("Unified".to_string())
-                        .size(Sp(10.5))
-                        .color(if !split { th.on_surface } else { th.on_surface_variant }),
-                ),
+            Box(Modifier::new()
+                .clip_rounded(Dp(8.0))
+                .background(th.surface_container_high)
+                .gap(Dp(1.0))
+                .align_items(AlignItems::CENTER))
+            .child(
+                Row(Modifier::new()
+                    .gap(Dp(1.0))
+                    .align_items(AlignItems::CENTER))
+                .child((
+                    {
+                        let s = s.clone();
+                        tip_box(
+                            "diff_style_split".to_string(),
+                            "Split view (HEAD ↔ working copy)",
+                            Box(Modifier::new()
+                                .size(Dp(26.0), Dp(24.0))
+                                .clip_rounded(Dp(7.0))
+                                .align_items(AlignItems::CENTER)
+                                .justify_content(JustifyContent::CENTER)
+                                .background(if split { th.secondary_container } else { Color::TRANSPARENT })
+                                .on_click(move || {
+                                    s.diff_split.set(true);
+                                    s.bump();
+                                }))
+                            .child(
+                                AppIcon(Symbols::vertical_split, 16.0).color(if split { th.on_surface } else { th.on_surface_variant }),
+                            ),
+                        )
+                    },
+                    {
+                        let s = s.clone();
+                        tip_box(
+                            "diff_style_unified".to_string(),
+                            "Unified view",
+                            Box(Modifier::new()
+                                .size(Dp(26.0), Dp(24.0))
+                                .clip_rounded(Dp(7.0))
+                                .align_items(AlignItems::CENTER)
+                                .justify_content(JustifyContent::CENTER)
+                                .background(if !split { th.secondary_container } else { Color::TRANSPARENT })
+                                .on_click(move || {
+                                    s.diff_split.set(false);
+                                    s.bump();
+                                }))
+                            .child(
+                                AppIcon(Symbols::splitscreen, 16.0).color(if !split { th.on_surface } else { th.on_surface_variant }),
+                            ),
+                        )
+                    },
+                )),
             )
         },
     ));
@@ -507,6 +524,10 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     let m_paint = metrics.clone();
     let sel_paint = diff_sel.clone();
     let sess_paint = session.clone();
+    // Last caret the paint loop centered (Zed autoscroll request): follow
+    // only fires when the caret moves, so wheel position is never yanked.
+    let followed: Rc<RefCell<Option<(PathBuf, usize, usize)>>> =
+        remember_with_key(format!("rext:udiff_followed:{tab_key}"), || RefCell::new(None));
     let f_down = files.clone();
     let e_down = expanded.clone();
     let s_down = scroll.clone();
@@ -520,6 +541,8 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     let s_open_move = session.clone();
     let m_hit_move = metrics.clone();
     let s_scroll = scroll.clone();
+    let f_wheel = files.clone();
+    let e_wheel = expanded.clone();
     let s_key = session.clone();
     let drag_select: Rc<Cell<bool>> = remember_with_key("rext:diff_selecting", || Cell::new(false));
     // Press anchor in flat offsets (Zed selection anchor): captured on
@@ -572,12 +595,14 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
         Modifier::new()
             .fill_max_size()
             .background(chrome.editor_bg)
+            .overflow(repose_core::Overflow::Clip)
             .focusable(true)
             .on_scroll(move |delta: Vec2| {
                 let rows = (delta.y / LINE_H).round() as isize;
                 if rows != 0 {
+                    let max = flatten(&f_wheel, &e_wheel.borrow()).len().saturating_sub(1);
                     let cur = s_scroll.get() as isize;
-                    s_scroll.set((cur + rows).max(0) as usize);
+                    s_scroll.set((cur + rows).clamp(0, max as isize) as usize);
                     repose_core::request_frame();
                 }
                 Vec2::ZERO
@@ -654,8 +679,15 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                             place_real_caret(&s_open_down, &path, work_row, col, ev.modifiers.shift);
                             // Anchor for a potential drag (Zed press anchor).
                             // Plain click: caret only — diff_sel stays None
-                            // until the pointer actually moves.
-                            let off = flat_offset(&flat, row, col);
+                            // until the pointer actually moves. Split mode
+                            // paints in rhs space (Del hidden), so the
+                            // anchor must live there too.
+                            let split_anchor = *s_open_down.diff_split.get();
+                            let off = if split_anchor {
+                                rhs_flat_offset(&flat, row, col)
+                            } else {
+                                flat_offset(&flat, row, col)
+                            };
                             drag_anchor_down.set(Some(off));
                             if ev.modifiers.shift {
                                 let mut s = sel_down.borrow_mut();
@@ -720,7 +752,11 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let mut mc = m_hit_move.borrow_mut();
                 let m = mc.metrics(1, row, &text, FONT_PX);
                 let col = LineMetricsCache::col_for_x(m, local_x).min(text.chars().count());
-                let off = flat_offset(&flat, row, col);
+                let off = if split_mode {
+                    rhs_flat_offset(&flat, row, col)
+                } else {
+                    flat_offset(&flat, row, col)
+                };
                 drop(mc);
                 // Collapse taps back to caret-only (Zed: release without
                 // movement = no selection); real drags keep the range.
@@ -743,13 +779,18 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             }),
         move |scope: &mut DrawScope| {
             let flat = flatten(&f_paint, &e_paint.borrow());
-            // Zed autoscroll: keep the diff caret visible, centering it
-            // when a tab opens on a far-away hunk (move_to_entry).
-            if let Some(row) = caret_flat_row(&sess_paint, &f_paint, &flat) {
-                let vis = (scope.size.height / LINE_H).ceil() as usize + 1;
-                let cur = s_paint.get();
-                if row < cur || row >= cur + vis {
-                    s_paint.set(row.saturating_sub(vis / 2));
+            let vis = (scope.size.height / LINE_H).ceil() as usize + 1;
+            sess_paint.diff_vis_rows.set(vis);
+            // Zed autoscroll request: center the caret only when it moved
+            // (tab open, hunk jump). Wheel position is never yanked back.
+            let caret_now = sess_paint.diff_caret();
+            if caret_now != *followed.borrow() {
+                *followed.borrow_mut() = caret_now;
+                if let Some(row) = caret_flat_row(&sess_paint, &f_paint, &flat) {
+                    let cur = s_paint.get();
+                    if row < cur || row >= cur + vis {
+                        s_paint.set(row.saturating_sub(vis / 2));
+                    }
                 }
             }
             if *sess_paint.diff_split.get() {
@@ -825,15 +866,106 @@ fn nearest_editable(_files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option
 
 /// Flat char offset of (flat row, col): rows joined with \n.
 fn flat_offset(flat: &[FlatRow], row: usize, col: usize) -> usize {
+    row_offset(flat, row, col, flat_text)
+}
+
+/// Right-pane offsets for split mode (Zed RHS hides deleted text; Del
+/// rows are zero-width). Unified paint and split paint must use the same
+/// space as the press/move handlers or the wash drifts right.
+fn rhs_flat_offset(flat: &[FlatRow], row: usize, col: usize) -> usize {
+    row_offset(flat, row, col, rhs_text)
+}
+
+fn row_offset(flat: &[FlatRow], row: usize, col: usize, text_of: fn(&FlatRow) -> String) -> usize {
     let mut off = 0usize;
     for (i, r) in flat.iter().enumerate() {
-        let len = flat_text(r).chars().count();
+        let len = text_of(r).chars().count();
         if i == row {
             return off + col.min(len);
         }
         off += len + 1;
     }
     off
+}
+
+/// (flat row, col) at a flat-space offset (mode-aware lengths).
+fn flat_point_at(flat: &[FlatRow], split: bool, off: usize) -> Option<(usize, usize)> {
+    let text_of: fn(&FlatRow) -> String = if split { rhs_text } else { flat_text };
+    let mut cur = 0usize;
+    for (i, r) in flat.iter().enumerate() {
+        let len = text_of(r).chars().count();
+        if off <= cur + len {
+            return Some((i, (off - cur).min(len)));
+        }
+        cur += len + 1;
+    }
+    None
+}
+
+/// Map a flat-space selection to a buffer range (Zed excerpt selection
+/// → real buffer). Non-editable endpoints clamp to the nearest editable
+/// boundary in scan order. Returns buffer (start, end) points.
+fn flat_range_to_buffer(
+    flat: &[FlatRow],
+    split: bool,
+    lo: usize,
+    hi: usize,
+) -> Option<(Point, Point)> {
+    let (r0, c0) = flat_point_at(flat, split, lo)?;
+    let (r1, c1) = flat_point_at(flat, split, hi)?;
+    let work_at = |r: usize| -> Option<(usize, usize)> {
+        match flat.get(r) {
+            Some(FlatRow::Same { work_row, text, .. })
+            | Some(FlatRow::Add { work_row, text, .. }) => {
+                Some((*work_row, text.chars().count()))
+            }
+            _ => None,
+        }
+    };
+    let (sr, sc) = match work_at(r0) {
+        Some((w, len)) => (w, c0.min(len)),
+        None => {
+            let nr = (r0..flat.len()).find(|&i| work_at(i).is_some())?;
+            (work_at(nr)?.0, 0)
+        }
+    };
+    let (er, ec) = match work_at(r1) {
+        Some((w, len)) => (w, c1.min(len)),
+        None => {
+            let nr = (0..=r1).rev().find(|&i| work_at(i).is_some())?;
+            let (w, len) = work_at(nr)?;
+            (w, if nr == r0 { c0.min(len) } else { len })
+        }
+    };
+    let s = Point { row: sr, column: sc };
+    let e = Point { row: er, column: ec };
+    Some(if (sr, sc) <= (er, ec) { (s, e) } else { (e, s) })
+}
+
+/// Zed Fit: minimal scroll so `row` is visible.
+fn fit_row(cur: usize, vis: usize, row: usize) -> usize {
+    let vis = vis.max(1);
+    if row < cur {
+        row
+    } else if row >= cur + vis {
+        row + 1 - vis
+    } else {
+        cur
+    }
+}
+
+/// Keep the diff caret visible with Fit semantics (Zed autoscroll on
+/// caret motion — never fights wheel position, only reveals).
+fn fit_diff_visible(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    scroll: &Rc<Cell<usize>>,
+) {
+    let vis = session.diff_vis_rows.with(|v| *v).max(1);
+    if let Some(row) = caret_flat_row(session, files, flat) {
+        scroll.set(fit_row(scroll.get(), vis, row));
+    }
 }
 
 fn flat_text(r: &FlatRow) -> String {
@@ -1024,7 +1156,8 @@ fn diff_key(
         Some(_) => false,
         None => {
             // Buffer edit: route into the real file buffer at the caret.
-            diff_edit(session, files, &flat, diff_sel, scroll, act.cmd, act.extend)
+            let split = *session.diff_split.get();
+            diff_edit(session, files, &flat, diff_sel, scroll, act.cmd, act.extend, split)
         }
     }
 }
@@ -1055,6 +1188,7 @@ fn diff_edit(
     scroll: &Rc<Cell<usize>>,
     cmd: Cmd,
     extend: bool,
+    split: bool,
 ) -> bool {
     use rext_core::Selection;
     let Some((path, work_row, col)) = session.diff_caret() else {
@@ -1064,15 +1198,19 @@ fn diff_edit(
         Some(i) => i,
         None => return false,
     };
+    // Split mode paints in rhs space (Del hidden); unified in flat space.
+    let text_of: fn(&FlatRow) -> String = if split { rhs_text } else { flat_text };
+    let row_off = |row: usize, col: usize| row_offset(flat, row, col, text_of);
+    let slice = |lo: usize, hi: usize| row_slice(flat, lo, hi, text_of);
     // Movements that stay inside the diff view (don't touch the buffer).
     match cmd {
         Cmd::MoveUp | Cmd::MoveDown | Cmd::MovePageUp(_) | Cmd::MovePageDown(_)
         | Cmd::MoveDocStart | Cmd::MoveDocEnd => {
-            return diff_move(session, files, flat, scroll, diff_sel, cmd, extend);
+            return diff_move(session, files, flat, scroll, diff_sel, cmd, extend, split);
         }
         Cmd::MoveLeft | Cmd::MoveRight | Cmd::MoveHome | Cmd::MoveEnd
         | Cmd::MoveWordLeft | Cmd::MoveWordRight => {
-            return diff_move(session, files, flat, scroll, diff_sel, cmd, extend);
+            return diff_move(session, files, flat, scroll, diff_sel, cmd, extend, split);
         }
         Cmd::SelectAll => {
             // Select the focused file's visible text.
@@ -1080,7 +1218,7 @@ fn diff_edit(
             let mut end = 0usize;
             let mut off = 0usize;
             for r in flat {
-                let len = flat_text(r).chars().count();
+                let len = text_of(r).chars().count();
                 let in_file = matches!(r,
                     FlatRow::Same { file, .. } | FlatRow::Add { file, .. } | FlatRow::Del { file, .. } if *file == fi);
                 if in_file && start.is_none() {
@@ -1100,7 +1238,7 @@ fn diff_edit(
             if let Some((a, b)) = *diff_sel.borrow() {
                 let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
                 if lo < hi {
-                    let text = flat_slice(flat, lo, hi);
+                    let text = slice(lo, hi);
                     repose_core::clipboard::copy_to_clipboard(&text);
                     repose_core::clipboard::set_primary_selection(&text);
                 }
@@ -1165,7 +1303,9 @@ fn diff_edit(
             },
         }
     };
-    // Sync the real selection to the diff caret first.
+    // Sync the real selection to the diff caret first. An active flat
+    // selection maps back to the buffer so type/cut replaces the
+    // selected text (Zed excerpt selection); otherwise collapse.
     {
         let mut ws = session.ws.borrow_mut();
         let Some(h) = ws.buffers.get_mut(&id) else { return false };
@@ -1174,7 +1314,21 @@ fn diff_edit(
             &h.buffer,
             Point { row: prow, column: col.min(h.buffer.line_len(prow)) },
         );
-        h.selections.replace_all(&h.buffer, vec![Selection::caret(point)]);
+        let mut replaced = false;
+        if let Some((a, b)) = *diff_sel.borrow() {
+            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+            if lo < hi {
+                if let Some((s, e)) = flat_range_to_buffer(flat, split, lo, hi) {
+                    let mut sel = Selection::caret(s);
+                    sel.set_head(e, rext_core::SelectionGoal::None);
+                    h.selections.replace_all(&h.buffer, vec![sel]);
+                    replaced = true;
+                }
+            }
+        }
+        if !replaced {
+            h.selections.replace_all(&h.buffer, vec![Selection::caret(point)]);
+        }
     }
     match cmd {
         Cmd::Cut => {
@@ -1192,24 +1346,19 @@ fn diff_edit(
             }
         }
     }
-    // Read back the new caret + save + re-diff (Zed live recompute).
+    // Read back the new caret (Zed live recompute: the view re-derives
+    // from the buffer each frame, no save needed — Ctrl+S saves).
     let (new_row, new_col) = {
         let ws = session.ws.borrow();
         let Some(h) = ws.buffers.get(&id) else { return true };
         let head = h.head();
         (head.row, head.column)
     };
-    {
-        let mut ws = session.ws.borrow_mut();
-        if let Some(h) = ws.buffers.get_mut(&id) {
-            h.buffer.save().ok();
-        }
-    }
     session.lsp_change(id);
     session.refresh_diffs();
-    session.refresh_git();
     session.set_diff_caret(Some((path, new_row, new_col)));
     *diff_sel.borrow_mut() = None;
+    fit_diff_visible(session, files, flat, scroll);
     session.bump();
     true
 }
@@ -1223,6 +1372,7 @@ fn diff_move(
     diff_sel: &Rc<RefCell<Option<(usize, usize)>>>,
     cmd: Cmd,
     extend: bool,
+    split: bool,
 ) -> bool {
     let Some((path, work_row, col)) = session.diff_caret() else {
         return false;
@@ -1253,15 +1403,15 @@ fn diff_move(
             if col > 0 {
                 session.set_diff_caret(Some((files[fi].path.clone(), work_row, col - 1)));
                 place_real_caret(session, &files[fi].path, work_row, col - 1, extend);
-                session.bump();
-                return true;
+            } else {
+                next_editable(cur as isize - 1, -1).map(|t| {
+                    let (tw, tc) = flat_work_col(&flat[t]);
+                    session.set_diff_caret(Some((files[fi].path.clone(), tw, tc)));
+                    place_real_caret(session, &files[fi].path, tw, tc, extend);
+                });
             }
-            next_editable(cur as isize - 1, -1).map(|t| {
-                let (tw, tc) = flat_work_col(&flat[t]);
-                session.set_diff_caret(Some((files[fi].path.clone(), tw, tc)));
-                place_real_caret(session, &files[fi].path, tw, tc, extend);
-                session.bump();
-            });
+            fit_diff_visible(session, files, flat, scroll);
+            session.bump();
             return true;
         }
         Cmd::MoveRight => {
@@ -1269,20 +1419,21 @@ fn diff_move(
             if col < len {
                 session.set_diff_caret(Some((files[fi].path.clone(), work_row, col + 1)));
                 place_real_caret(session, &files[fi].path, work_row, col + 1, extend);
-                session.bump();
-                return true;
+            } else {
+                next_editable(cur as isize + 1, 1).map(|t| {
+                    let (tw, _) = flat_work_col(&flat[t]);
+                    session.set_diff_caret(Some((files[fi].path.clone(), tw, 0)));
+                    place_real_caret(session, &files[fi].path, tw, 0, extend);
+                });
             }
-            next_editable(cur as isize + 1, 1).map(|t| {
-                let (tw, _) = flat_work_col(&flat[t]);
-                session.set_diff_caret(Some((files[fi].path.clone(), tw, 0)));
-                place_real_caret(session, &files[fi].path, tw, 0, extend);
-                session.bump();
-            });
+            fit_diff_visible(session, files, flat, scroll);
+            session.bump();
             return true;
         }
         Cmd::MoveHome => {
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, 0)));
             place_real_caret(session, &files[fi].path, work_row, 0, extend);
+            fit_diff_visible(session, files, flat, scroll);
             session.bump();
             return true;
         }
@@ -1290,6 +1441,7 @@ fn diff_move(
             let len = flat_text(&flat[cur]).chars().count();
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, len)));
             place_real_caret(session, &files[fi].path, work_row, len, extend);
+            fit_diff_visible(session, files, flat, scroll);
             session.bump();
             return true;
         }
@@ -1308,6 +1460,7 @@ fn diff_move(
             }
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, c)));
             place_real_caret(session, &files[fi].path, work_row, c, extend);
+            fit_diff_visible(session, files, flat, scroll);
             session.bump();
             return true;
         }
@@ -1320,11 +1473,13 @@ fn diff_move(
         let tc = col.min(tlen);
         session.set_diff_caret(Some((files[fi].path.clone(), tw, tc)));
         place_real_caret(session, &files[fi].path, tw, tc, extend);
-        // Center the target row (Zed Autoscroll::center).
-        let vis = 24usize;
-        scroll.set(t.saturating_sub(vis / 2));
+        fit_diff_visible(session, files, flat, scroll);
         if extend {
-            let off = flat_offset(flat, t, tc);
+            let off = if split {
+                rhs_flat_offset(flat, t, tc)
+            } else {
+                flat_offset(flat, t, tc)
+            };
             let mut s = diff_sel.borrow_mut();
             if let Some((a, _)) = *s {
                 *s = Some((a, off));
@@ -1348,10 +1503,14 @@ fn flat_work_col(r: &FlatRow) -> (usize, usize) {
 }
 
 fn flat_slice(flat: &[FlatRow], lo: usize, hi: usize) -> String {
+    row_slice(flat, lo, hi, flat_text)
+}
+
+fn row_slice(flat: &[FlatRow], lo: usize, hi: usize, text_of: fn(&FlatRow) -> String) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut off = 0usize;
     for r in flat {
-        let t = flat_text(r);
+        let t = text_of(r);
         let len = t.chars().count();
         let s = lo.saturating_sub(off);
         let e = hi.saturating_sub(off).min(len);
@@ -1527,6 +1686,45 @@ fn paint_unified(
 /// Divider width between split panes (Zed 1px line + 8px handle).
 const DIV_W: f32 = 9.0;
 
+/// Truncate text to fit `[x, max_x)` using measured advances, with an
+/// ellipsis when clipped (split left-pane gate at the divider).
+fn fit_text(
+    cache: &mut LineMetricsCache,
+    flat_idx: usize,
+    text: &str,
+    x: f32,
+    max_x: f32,
+    font_px: f32,
+) -> String {
+    let avail = max_x - x - 4.0;
+    if avail <= 0.0 {
+        return String::new();
+    }
+    let n = text.chars().count();
+    if n == 0 {
+        return String::new();
+    }
+    let m = cache.metrics(3, flat_idx, text, font_px);
+    if LineMetricsCache::x_for_col(m, n) <= avail {
+        return text.to_string();
+    }
+    // Binary-search the longest prefix that fits with room for "…".
+    let ell_w = font_px * 0.6;
+    let mut lo = 0usize;
+    let mut hi = n;
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if LineMetricsCache::x_for_col(m, mid) + ell_w <= avail {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = text.chars().take(lo).collect();
+    out.push('…');
+    out
+}
+
 /// Right-pane visible text for selection offsets (Zed RHS hides deleted
 /// hunks: Del slots are empty, marked by a gutter pill instead).
 fn rhs_text(r: &FlatRow) -> String {
@@ -1601,19 +1799,20 @@ fn paint_split(
             FlatRow::Gap { hidden, .. } => {
                 prev_del_hunk = None;
                 let label = format!("{} unchanged lines — click to expand", hidden.len());
-                scope.draw_text(label.clone(), Vec2 { x: l_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
+                scope.draw_text(fit_text(cache, flat_idx, &label, l_text_x, left_w, FONT_PX * 0.85), Vec2 { x: l_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
                 scope.draw_text(label, Vec2 { x: r_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
             }
             FlatRow::Same { text, base_row, work_row, .. } => {
                 prev_del_hunk = None;
-                // Left: base line number + text.
+                // Left: base line number + text, gated at the divider
+                // (panel-edge clip) so long base lines never bleed right.
                 scope.draw_text(
                     format!("{}", base_row + 1),
                     Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline },
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
-                scope.draw_text_with_family(text.clone(), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                scope.draw_text_with_family(fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
                 // Right: work number + sign + text + caret/selection.
                 scope.draw_text(
                     format!("{}", work_row + 1),
@@ -1632,7 +1831,7 @@ fn paint_split(
                 scope.draw_text(format!("{}", base_row + 1), Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline }, chrome.diff_deleted, Px(FONT_PX * 0.85));
                 paint_word_diffs(scope, session, files, *file, *hunk, text, l_text_x, y + baseline, chrome);
                 if !text.is_empty() {
-                    scope.draw_text_with_family(text.clone(), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                    scope.draw_text_with_family(fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
                 }
                 paint_hunk_controls(scope, files, *file, *hunk, y, chrome);
                 // Right: Zed hides deleted text; pill marker on first row.
@@ -1890,6 +2089,20 @@ mod tests {
     }
 
     #[test]
+    fn split_offsets_skip_deleted() {        // Split RHS hides Del text: rows after a Del hunk must not drift.
+        let files = sample_files();
+        let flat = flatten(&files, &HashSet::new());
+        // flat: 0 header, 1 Same(alpha), 2 Del(beta), 3 Add(BETA), ...
+        // unified: header(5)+1 + alpha(5)+1 = anchor of Del row = 12
+        assert_eq!(flat_offset(&flat, 2, 0), 12);
+        // split: Del contributes 0 + newline: header(5)+1 + alpha(5)+1 = 12,
+        // Add row starts at 12 + 1 (Del newline) = 13
+        assert_eq!(rhs_flat_offset(&flat, 2, 0), 12);
+        assert_eq!(rhs_flat_offset(&flat, 3, 0), 13);
+        assert_eq!(flat_offset(&flat, 3, 0), "f.txt".len() + 1 + "alpha".len() + 1 + "beta".len() + 1);
+    }
+
+    #[test]
     fn nearest_editable_never_kills_caret() {
         let files = sample_files();
         let flat = flatten(&files, &HashSet::new());
@@ -1904,5 +2117,37 @@ mod tests {
         assert_eq!(nearest_editable(&files, &flat, 4), Some((0, 2, 0)));
         // Empty view → None.
         assert_eq!(nearest_editable(&[], &[], 0), None);
+    }
+
+    #[test]
+    fn flat_range_maps_back_to_buffer() {
+        // flat: 0 header, 1 Same(alpha w0), 2 Del(beta), 3 Add(BETA w1),
+        // 4 Same(gamma w2), 5 Gap, 6 Same(zeta w5)
+        let files = sample_files();
+        let flat = flatten(&files, &HashSet::new());
+        // Inside the Add row: buffer row 1, cols 1..3.
+        let (s, e) = flat_range_to_buffer(&flat, false, flat_offset(&flat, 3, 1), flat_offset(&flat, 3, 3)).unwrap();
+        assert_eq!((s.row, s.column), (1, 1));
+        assert_eq!((e.row, e.column), (1, 3));
+        // Range starting inside Del clamps forward to the Add row.
+        let lo = flat_offset(&flat, 2, 1);
+        let hi = flat_offset(&flat, 3, 2);
+        let (s, e) = flat_range_to_buffer(&flat, false, lo, hi).unwrap();
+        assert_eq!((s.row, s.column), (1, 0));
+        assert_eq!((e.row, e.column), (1, 2));
+        // Split space: Del is zero-width, Add row follows directly.
+        let (s, e) = flat_range_to_buffer(&flat, true, rhs_flat_offset(&flat, 3, 0), rhs_flat_offset(&flat, 3, 4)).unwrap();
+        assert_eq!((s.row, s.column), (1, 0));
+        assert_eq!((e.row, e.column), (1, 4));
+    }
+
+    #[test]
+    fn fit_scroll_reveals_minimally() {
+        // Row above → jump to it; row below → minimal shift; inside → stay.
+        assert_eq!(fit_row(10, 5, 7), 7);
+        assert_eq!(fit_row(10, 5, 16), 12);
+        assert_eq!(fit_row(10, 5, 12), 10);
+        assert_eq!(fit_row(10, 5, 10), 10);
+        assert_eq!(fit_row(10, 5, 14), 10);
     }
 }

@@ -31,6 +31,8 @@ repose_material::material_symbols! {
     warning:             '\u{e002}',
     error:               '\u{e000}',
     difference:          '\u{e43f}',
+    vertical_split:       '\u{e949}',
+    splitscreen:          '\u{e94a}',
     expand_more:         '\u{e5cf}',
     expand_less:         '\u{e5ce}',
     chevron_right:       '\u{e5cc}',
