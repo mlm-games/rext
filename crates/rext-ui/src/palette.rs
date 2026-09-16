@@ -290,8 +290,18 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
         },
         Item {
             label: "Diff: View Changes".into(),
-            detail: "uncommitted changes (split)".into(),
+            detail: "uncommitted changes tab".into(),
             run: Rc::new(|s| s.open_split_diff()),
+        },
+        Item {
+            label: "Diff: Staged Changes".into(),
+            detail: "staged changes tab".into(),
+            run: Rc::new(|s| s.open_diff_tab(rext_core::EditorTab::Staged)),
+        },
+        Item {
+            label: "Diff: Unstaged Changes".into(),
+            detail: "unstaged changes tab".into(),
+            run: Rc::new(|s| s.open_diff_tab(rext_core::EditorTab::Unstaged)),
         },
         Item {
             label: "Git: Stash All".into(),
@@ -456,6 +466,17 @@ fn build_search_items(session: &SessionRef, q: &str) -> Vec<Item> {
     let hits = session.run_search();
     let root = session.ws.borrow().root.clone();
     let mut items: Vec<Item> = Vec::new();
+    // Zed: Enter opens the results as a search tab (ProjectSearchView).
+    {
+        let query = q.to_string();
+        items.push(Item {
+            label: "Open results in tab".into(),
+            detail: "Enter".into(),
+            run: Rc::new(move |s| {
+                s.open_diff_tab(rext_core::EditorTab::Search(query.clone()));
+            }),
+        });
+    }
     let mut last_path: Option<std::path::PathBuf> = None;
     for h in hits.into_iter().take(200) {
         if last_path.as_ref() != Some(&h.path) {

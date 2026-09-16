@@ -4,6 +4,7 @@ pub mod file_tree;
 pub mod find_bar;
 pub mod git_panel;
 pub mod problems;
+pub mod search_view;
 pub mod status_bar;
 pub mod tab_bar;
 pub mod terminal;

@@ -14,11 +14,13 @@ pub struct Session {
     pub palette_query: Mutable<String>,
     pub palette_sel: Mutable<usize>,
     pub palette_search_mode: Mutable<bool>,
-    pub diff_focus_requested: Mutable<bool>,
     /// Diff-tab caret for the unified diff view (Zed excerpt caret):
     /// (file path, work-buffer row, column). Keystrokes route into the
     /// real file buffer at the mapped row.
     pub diff_caret_state: RefCell<Option<(std::path::PathBuf, usize, usize)>>,
+    /// Git History tab open (Zed GitPanelTab::History) + cached log.
+    pub git_history_open: Mutable<bool>,
+    pub git_history: RefCell<Vec<rext_core::git::CommitEntry>>,
     /// Ctrl+K pressed inside the diff: next Ctrl+R restores the hunk
     /// (Zed `git::Restore` two-key chord).
     pub diff_restore_armed: Mutable<bool>,
@@ -1011,7 +1013,15 @@ impl Session {
 
     pub fn open_split_diff(&self) {
         self.refresh_diffs();
-        self.diff_focus_requested.set(true);
+        self.ws.borrow_mut().open_virtual(rext_core::EditorTab::Uncommitted);
+        self.bump();
+    }
+
+    /// Zed `deploy_at` variants: open the diff tab for one target.
+    pub fn open_diff_tab(&self, tab: rext_core::EditorTab) {
+        self.refresh_diffs();
+        self.refresh_git();
+        self.ws.borrow_mut().open_virtual(tab);
         self.bump();
     }
 
@@ -1027,6 +1037,12 @@ impl Session {
     /// Focused diff file (Zed move_to_entry): the file the caret is in.
     pub fn diff_focus_file(&self) -> Option<std::path::PathBuf> {
         self.diff_caret_state.borrow().as_ref().map(|(p, _, _)| p.clone())
+    }
+
+    /// Zed History tab log refresh.
+    pub fn git_history_refresh(&self) {
+        let root = self.ws.borrow().root.clone();
+        *self.git_history.borrow_mut() = rext_core::git::log(&root, 100);
     }
 
     /// Lathe Ctrl+Shift+G: focus the Git tab (true) or back to Project (false).
@@ -1184,8 +1200,9 @@ pub fn use_session() -> SessionRef {
             palette_query: Mutable::new(String::new()),
             palette_sel: Mutable::new(0usize),
             palette_search_mode: Mutable::new(false),
-            diff_focus_requested: Mutable::new(false),
             diff_caret_state: RefCell::new(None),
+            git_history_open: Mutable::new(false),
+            git_history: RefCell::new(Vec::new()),
             diff_restore_armed: Mutable::new(false),
             git_commit_menu_open: Mutable::new(false),
             git_remote_menu_open: Mutable::new(false),
@@ -1309,6 +1326,18 @@ impl Session {
         }
     }
 
+    /// Buffer-aware work text for the diff view: open buffer wins over
+    /// disk, so unsaved keystrokes are visible (Zed multibuffer reads the
+    /// same `Entity<Buffer>` the editor writes).
+    pub fn work_text_of(&self, rel: &Path) -> Option<String> {
+        let ws = self.ws.borrow();
+        let abs = ws.root.join(rel);
+        if let Some(h) = ws.buffers.values().find(|h| h.buffer.path() == Some(abs.as_path())) {
+            return Some((0..h.buffer.len_lines()).map(|r| h.buffer.line(r)).collect::<Vec<_>>().join("\n"));
+        }
+        std::fs::read_to_string(&abs).ok()
+    }
+
     pub fn task_context(&self) -> TaskContext {
         use rext_core::VariableName;
         let ws = self.ws.borrow();
@@ -1420,7 +1449,7 @@ impl Session {
     pub fn jump_to(&self, id: rext_core::BufferId, point: rext_core::Point) {
         use rext_core::Selection;
         let mut ws = self.ws.borrow_mut();
-        if let Some(idx) = ws.tab_order.iter().position(|b| *b == id) {
+        if let Some(idx) = ws.tab_order.iter().position(|t| t.buffer_id() == Some(id)) {
             ws.active = idx;
         }
         if let Some(h) = ws.active_mut() {

@@ -151,6 +151,193 @@ pub struct HeadInfo {
     pub behind: usize,
 }
 
+/// One history row for the Git History tab.
+#[derive(Clone, Debug)]
+pub struct CommitEntry {
+    pub sha: String,
+    pub short_sha: String,
+    pub message: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+/// Old/new texts of one file inside a commit (first-parent base).
+#[derive(Clone, Debug)]
+pub struct CommitFile {
+    pub path: PathBuf,
+    pub old_text: Option<String>,
+    pub new_text: Option<String>,
+}
+
+/// Recent commits, newest first.
+pub fn log(root: &Path, limit: usize) -> Vec<CommitEntry> {
+    let mut out = Vec::new();
+    let Ok(repo) = git2::Repository::open(root) else {
+        return out;
+    };
+    let Ok(mut walk) = repo.revwalk() else {
+        return out;
+    };
+    let _ = walk.set_sorting(git2::Sort::TIME);
+    if walk.push_head().is_err() {
+        return out;
+    }
+    for oid in walk.take(limit.max(1)) {
+        let Ok(oid) = oid else { continue };
+        let Ok(commit) = repo.find_commit(oid) else { continue };
+        let message = commit.message().unwrap_or("").to_string();
+        let subject = message.lines().next().unwrap_or("").to_string();
+        let author = commit.author().name().unwrap_or("").to_string();
+        let sha = oid.to_string();
+        out.push(CommitEntry {
+            short_sha: sha.chars().take(7).collect(),
+            sha,
+            message,
+            subject,
+            author,
+            time: commit.time().seconds(),
+        });
+    }
+    out
+}
+
+/// Blob text at a commit (or first parent) for changeview tabs.
+pub fn blob_at(root: &Path, sha: &str, rel: &Path, parent: bool) -> Option<String> {
+    let repo = git2::Repository::open(root).ok()?;
+    let oid = git2::Oid::from_str(sha).ok()?;
+    let commit = repo.find_commit(oid).ok()?;
+    let tree = if parent {
+        commit.parent_id(0).ok().and_then(|p| repo.find_commit(p).ok())?.tree().ok()?
+    } else {
+        commit.tree().ok()?
+    };
+    let entry = tree.get_path(rel).ok()?;
+    let blob = entry.to_object(&repo).ok()?.peel_to_blob().ok()?;
+    String::from_utf8(blob.content().to_vec()).ok()
+}
+
+/// Stash file texts: stash commit vs its base (first parent).
+pub fn stash_files(root: &Path, index: usize) -> Vec<CommitFile> {
+    let mut out = Vec::new();
+    let Ok(mut repo) = git2::Repository::open(root) else {
+        return out;
+    };
+    let mut target: Option<git2::Oid> = None;
+    let _ = repo.stash_foreach(|i, _, id| {
+        if i == index {
+            target = Some(*id);
+        }
+        true
+    });
+    let Some(oid) = target else {
+        return out;
+    };
+    let Ok(commit) = repo.find_commit(oid) else {
+        return out;
+    };
+    // Stash commits: first parent = HEAD base, trees hold worktree state.
+    let base_tree = commit.parent_id(0).ok().and_then(|p| repo.find_commit(p).ok()).and_then(|c| c.tree().ok());
+    let work_tree = commit.tree().ok();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for t in [&base_tree, &work_tree].into_iter().flatten() {
+        let mut stack: Vec<(git2::Tree, PathBuf)> = vec![(t.clone(), PathBuf::new())];
+        while let Some((tree, prefix)) = stack.pop() {
+            for entry in tree.iter() {
+                let Some(name) = entry.name() else { continue };
+                let p = prefix.join(name);
+                match entry.kind() {
+                    Some(git2::ObjectType::Blob) => paths.push(p),
+                    Some(git2::ObjectType::Tree) => {
+                        if let Ok(obj) = entry.to_object(&repo)
+                            && let Ok(st) = obj.peel_to_tree() {
+                                stack.push((st, p));
+                            }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let blob_text = |tree: Option<&git2::Tree>, path: &Path| -> Option<String> {
+        let t = tree?;
+        let entry = t.get_path(path).ok()?;
+        let blob = entry.to_object(&repo).ok()?.peel_to_blob().ok()?;
+        String::from_utf8(blob.content().to_vec()).ok()
+    };
+    for p in paths {
+        let old_text = blob_text(base_tree.as_ref(), &p);
+        let new_text = blob_text(work_tree.as_ref(), &p);
+        if old_text != new_text {
+            out.push(CommitFile { path: p, old_text, new_text });
+        }
+    }
+    out
+}
+
+/// Per-file old/new texts for a commit. Old = first-parent version,
+/// new = commit version; None = absent on that side (added/deleted).
+pub fn commit_files(root: &Path, sha: &str) -> Vec<CommitFile> {
+    let mut out = Vec::new();
+    let Ok(repo) = git2::Repository::open(root) else {
+        return out;
+    };
+    let Ok(oid) = git2::Oid::from_str(sha) else {
+        return out;
+    };
+    let Ok(commit) = repo.find_commit(oid) else {
+        return out;
+    };
+    let Ok(new_tree) = commit.tree() else {
+        return out;
+    };
+    let old_tree = commit.parent_id(0).ok().and_then(|p| repo.find_commit(p).ok()).and_then(|c| c.tree().ok());
+    let mut paths: Vec<PathBuf> = Vec::new();
+    // Full recursive walk (collects nested paths).
+    fn walk_tree(repo: &git2::Repository, tree: &git2::Tree, prefix: &Path, out: &mut Vec<PathBuf>) {
+        for entry in tree.iter() {
+            let Some(name) = entry.name() else { continue };
+            let p = prefix.join(name);
+            match entry.kind() {
+                Some(git2::ObjectType::Blob) => out.push(p),
+                Some(git2::ObjectType::Tree) => {
+                    if let Ok(obj) = entry.to_object(repo)
+                        && let Ok(t) = obj.peel_to_tree() {
+                            walk_tree(repo, &t, &p, out);
+                        }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut new_paths = Vec::new();
+    walk_tree(&repo, &new_tree, Path::new(""), &mut new_paths);
+    let mut old_paths = Vec::new();
+    if let Some(ref t) = old_tree {
+        walk_tree(&repo, t, Path::new(""), &mut old_paths);
+    }
+    paths.extend(new_paths.iter().cloned());
+    paths.extend(old_paths.iter().filter(|p| !new_paths.contains(p)).cloned());
+    paths.sort();
+    paths.dedup();
+    let blob_text = |tree: Option<&git2::Tree>, path: &Path| -> Option<String> {
+        let t = tree?;
+        let entry = t.get_path(path).ok()?;
+        let blob = entry.to_object(&repo).ok()?.peel_to_blob().ok()?;
+        String::from_utf8(blob.content().to_vec()).ok()
+    };
+    for p in paths {
+        let old_text = blob_text(old_tree.as_ref(), &p);
+        let new_text = blob_text(Some(&new_tree), &p);
+        if old_text != new_text {
+            out.push(CommitFile { path: p, old_text, new_text });
+        }
+    }
+    out
+}
+
 fn idx_code(s: git2::Status) -> StatusCode {
     if s.contains(git2::Status::INDEX_NEW) {
         StatusCode::Added

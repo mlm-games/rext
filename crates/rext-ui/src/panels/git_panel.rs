@@ -334,6 +334,8 @@ pub fn GitPanel(session: SessionRef) -> View {
         .collect();
 
     Column(Modifier::new().fill_max_size().background(th.surface_container_low)).child((
+        // Zed Changes/History tab bar.
+        git_tab_bar(session.clone()),
         // Changes header: three compact rows (Lathe wraps its header too):
         // row 1 = View Diff + total stat left, Stage/Unstage All right;
         // row 2 = filter full width; row 3 = List/Tree, Path/Name,
@@ -351,11 +353,13 @@ pub fn GitPanel(session: SessionRef) -> View {
                         "git_view_diff".to_string(),
                         "View diff (HEAD ↔ working copy)",
                         Box(Modifier::new().on_click(move || {
+                            // Zed open_diff: solo tab for the selected file,
+                            // else the full uncommitted tab.
                             if let Some(ref p) = view_diff_path {
-                                let root = s.ws.borrow().root.clone();
-                                s.open_file(&root.join(p));
+                                s.open_diff_tab(rext_core::EditorTab::Solo(p.clone()));
+                            } else {
+                                s.open_split_diff();
                             }
-                            s.open_split_diff();
                         }))
                         .child(
                             Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
@@ -424,7 +428,9 @@ pub fn GitPanel(session: SessionRef) -> View {
         ScrollArea(
             Modifier::new().fill_max_width().flex_grow(1.0),
             remember_scroll_state("rext:git"),
-            if body.is_empty() {
+            if *session.git_history_open.get() {
+                history_list(session.clone())
+            } else if body.is_empty() {
                 Column(Modifier::new().fill_max_width().padding(Dp(16.0))).child(
                     Text("No changes to commit".to_string())
                         .size(Sp(12.0))
@@ -451,8 +457,7 @@ pub fn GitPanel(session: SessionRef) -> View {
     ))
 }
 
-fn render_row(session: SessionRef, i: usize, row: Row) -> View {
-    let th = theme();
+fn render_row(session: SessionRef, i: usize, row: Row) -> View {    let th = theme();
     match row.kind {
         RowKind::Header(section) => {
             let collapsed = session.git_collapsed.borrow().contains(&section);
@@ -585,7 +590,6 @@ fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
     let s_discard = session.clone();
     let s_sel = session.clone();
     let p_chev = path.clone();
-    let p_open = path.clone();
     let p_toggle = path.clone();
     let p_discard = path.clone();
     let (stat_add, stat_del) = if group == GitGroup::Staging {
@@ -610,8 +614,9 @@ fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
         .background(if selected { th.secondary_container } else { Color::TRANSPARENT })
         .on_click(move || {
             s_sel.git_selected.set(Some(i));
-            let root = s_sel.ws.borrow().root.clone();
-            s_sel.open_file(&root.join(&p_open));
+            // Zed open_diff: reveal the file's diff tab (scrolls to its
+            // first hunk) instead of opening the raw file.
+            s_sel.open_diff_tab(rext_core::EditorTab::Solo(path.clone()));
         }))
     .child((
         {
@@ -1100,4 +1105,95 @@ fn commit_options_menu(
             },
         ),
     ))
+}
+
+/// Zed GitPanel Changes/History tabs.
+fn git_tab_bar(session: SessionRef) -> View {
+    let th = theme();
+    let history = *session.git_history_open.get();
+    Row(Modifier::new()
+        .fill_max_width()
+        .height(Dp(30.0))
+        .background(th.surface_container)
+        .gap(Dp(2.0))
+        .padding(Dp(4.0)))
+    .child((
+        {
+            let s = session.clone();
+            Box(Modifier::new()
+                .padding(Dp(6.0))
+                .clip_rounded(Dp(6.0))
+                .background(if !history { th.secondary_container } else { Color::TRANSPARENT })
+                .on_click(move || {
+                    s.git_history_open.set(false);
+                    s.bump();
+                }))
+            .child(
+                Text("Changes".to_string())
+                    .size(Sp(11.5))
+                    .color(if !history { th.on_surface } else { th.on_surface_variant }),
+            )
+        },
+        {
+            let s = session.clone();
+            Box(Modifier::new()
+                .padding(Dp(6.0))
+                .clip_rounded(Dp(6.0))
+                .background(if history { th.secondary_container } else { Color::TRANSPARENT })
+                .on_click(move || {
+                    s.git_history_open.set(true);
+                    s.git_history_refresh();
+                    s.bump();
+                }))
+            .child(
+                Text("History".to_string())
+                    .size(Sp(11.5))
+                    .color(if history { th.on_surface } else { th.on_surface_variant }),
+            )
+        },
+    ))
+}
+
+/// Zed History tab: commit rows, click opens the commit changeview tab.
+fn history_list(session: SessionRef) -> View {
+    let th = theme();
+    let commits = session.git_history.borrow().clone();
+    if commits.is_empty() {
+        return Column(Modifier::new().fill_max_width().padding(Dp(16.0))).child(
+            Text("No commits yet.".to_string())
+                .size(Sp(12.0))
+                .color(th.on_surface_variant),
+        );
+    }
+    let rows: Vec<View> = commits
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let s = session.clone();
+            let sha = c.sha.clone();
+            Row(Modifier::new()
+                .key(i as u64)
+                .fill_max_width()
+                .padding(Dp(8.0))
+                .gap(Dp(8.0))
+                .align_items(AlignItems::CENTER)
+                .on_click(move || {
+                    s.open_diff_tab(rext_core::EditorTab::Commit { sha: sha.clone(), file: None });
+                }))
+            .child((
+                Text(c.short_sha.clone())
+                    .size(Sp(11.0))
+                    .color(th.primary),
+                Column(Modifier::new().flex_grow(1.0)).child((
+                    Text(c.subject.clone())
+                        .size(Sp(11.5))
+                        .color(th.on_surface),
+                    Text(format!("{} · {}", c.author, c.message.lines().nth(1).unwrap_or("").trim()))
+                        .size(Sp(10.5))
+                        .color(th.on_surface_variant),
+                )),
+            ))
+        })
+        .collect();
+    Column(Modifier::new().fill_max_width()).child(rows)
 }

@@ -75,10 +75,53 @@ pub enum Cmd {
 
 pub struct Workspace {
     pub buffers: HashMap<BufferId, BufferHandle>,
-    pub tab_order: Vec<BufferId>,
+    pub tab_order: Vec<EditorTab>,
     pub active: usize,
     pub root: PathBuf,
     pub status: String,
+}
+
+/// Editor tab (Zed pane `Item`): file buffers plus virtual diff/search
+/// items. Virtual tabs carry no BufferHandle; their views derive from
+/// git state each frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorTab {
+    File(BufferId),
+    /// Working-copy diff (Zed ProjectDiff/Uncommitted).
+    Uncommitted,
+    /// HEAD→index (Zed StagedDiff), index→workdir (Zed UnstagedDiff).
+    Staged,
+    Unstaged,
+    /// Single-file working diff (Zed SoloDiffView).
+    Solo(PathBuf),
+    /// Past commit (Zed CommitView). Optional file filter (Zed file_filter).
+    Commit { sha: String, file: Option<PathBuf> },
+    /// Stash entry (Zed CommitView with stash index).
+    Stash { index: usize, file: Option<PathBuf> },
+    /// Project search results (Zed ProjectSearchView).
+    Search(String),
+}
+
+impl EditorTab {
+    pub fn title(&self, ws: &Workspace) -> String {
+        match self {
+            EditorTab::File(id) => ws.buffers.get(id).map(|h| h.buffer.title()).unwrap_or_else(|| "untitled".into()),
+            EditorTab::Uncommitted => "Uncommitted Changes".into(),
+            EditorTab::Staged => "Staged Changes".into(),
+            EditorTab::Unstaged => "Unstaged Changes".into(),
+            EditorTab::Solo(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "diff".into()),
+            EditorTab::Commit { sha, .. } => format!("{}…", sha.chars().take(7).collect::<String>()),
+            EditorTab::Stash { index, .. } => format!("stash@{{{index}}}"),
+            EditorTab::Search(q) => format!("Search: {q}"),
+        }
+    }
+
+    pub fn buffer_id(&self) -> Option<BufferId> {
+        match self {
+            EditorTab::File(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 impl Workspace {
@@ -100,7 +143,11 @@ impl Workspace {
     }
 
     pub fn active_id(&self) -> Option<BufferId> {
-        self.tab_order.get(self.active).copied()
+        self.active_tab()?.buffer_id()
+    }
+
+    pub fn active_tab(&self) -> Option<&EditorTab> {
+        self.tab_order.get(self.active)
     }
 
     pub fn active_mut(&mut self) -> Option<&mut BufferHandle> {
@@ -115,9 +162,14 @@ impl Workspace {
 
     pub fn open_buffer(&mut self, buffer: Buffer) -> BufferId {
         let id = buffer.id;
-        self.buffers.insert(id, BufferHandle::new(buffer));
-        self.tab_order.push(id);
-        self.active = self.tab_order.len() - 1;
+        // Reuse an existing File tab for the same buffer id.
+        if !self.tab_order.iter().any(|t| t.buffer_id() == Some(id)) {
+            self.buffers.insert(id, BufferHandle::new(buffer));
+            self.tab_order.push(EditorTab::File(id));
+        } else {
+            self.buffers.insert(id, BufferHandle::new(buffer));
+        }
+        self.active = self.tab_order.iter().position(|t| t.buffer_id() == Some(id)).unwrap_or(0);
         id
     }
 
@@ -126,13 +178,25 @@ impl Workspace {
             .tab_order
             .iter()
             .enumerate()
+            .filter_map(|(i, t)| t.buffer_id().map(|id| (i, id)))
             .find(|(_, id)| self.buffers.get(id).and_then(|h| h.buffer.path()) == Some(path))
         {
             self.active = i;
-            return Ok(*id);
+            return Ok(id);
         }
         let b = Buffer::open(path)?;
         Ok(self.open_buffer(b))
+    }
+
+    /// Open or focus a virtual tab (Zed `open_or_focus` / `deploy_at`):
+    /// existing tab with the same key is focused, else pushed.
+    pub fn open_virtual(&mut self, tab: EditorTab) {
+        if let Some(i) = self.tab_order.iter().position(|t| t == &tab) {
+            self.active = i;
+            return;
+        }
+        self.tab_order.push(tab);
+        self.active = self.tab_order.len() - 1;
     }
 
     pub fn close_tab(&mut self, idx: usize) {
@@ -142,8 +206,13 @@ impl Workspace {
         if idx >= self.tab_order.len() {
             return;
         }
-        let id = self.tab_order.remove(idx);
-        self.buffers.remove(&id);
+        let tab = self.tab_order.remove(idx);
+        if let EditorTab::File(id) = tab {
+            // Drop the buffer only when no other File tab references it.
+            if !self.tab_order.iter().any(|t| t.buffer_id() == Some(id)) {
+                self.buffers.remove(&id);
+            }
+        }
         if self.active >= self.tab_order.len() {
             self.active = self.tab_order.len().saturating_sub(1);
         } else if idx < self.active {
@@ -702,6 +771,25 @@ mod tests {
         ws.buffers.clear();
         ws.open_buffer(Buffer::from_str(text));
         ws
+    }
+
+    #[test]
+    fn virtual_tabs_open_focus_close() {
+        let mut ws = ws_with("hello");
+        ws.open_virtual(EditorTab::Uncommitted);
+        assert_eq!(ws.tab_order.len(), 2);
+        assert_eq!(ws.active_tab(), Some(&EditorTab::Uncommitted));
+        // Re-open focuses instead of duplicating.
+        ws.open_virtual(EditorTab::Uncommitted);
+        assert_eq!(ws.tab_order.len(), 2);
+        ws.open_virtual(EditorTab::Commit { sha: "abc123".into(), file: None });
+        assert_eq!(ws.tab_order.len(), 3);
+        // Closing a virtual tab keeps buffers; active tab is Commit.
+        ws.select_tab(1);
+        ws.close_tab(1);
+        assert_eq!(ws.tab_order.len(), 2);
+        assert_eq!(ws.active_tab(), Some(&EditorTab::Commit { sha: "abc123".into(), file: None }));
+        assert!(ws.buffers.values().any(|h| h.buffer.line(0) == "hello"));
     }
 
     #[test]

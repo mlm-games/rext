@@ -27,5 +27,5 @@ pub use history::{Edit, History};
 pub use selection::{Selection, SelectionGoal, Selections};
 pub use snippet::{Snippet, SnippetError, TabStop};
 pub use tasks::{ResolvedTask, TaskContext, TaskId, TaskInventory, TaskTemplate, VariableName, load_vscode_tasks};
-pub use workspace::{BufferHandle, Cmd, Workspace, clamp_point_pub};
+pub use workspace::{BufferHandle, Cmd, EditorTab, Workspace, clamp_point_pub};
 pub use worktree::{IgnoreStack, WorktreeWatcher, stack_for_dir, stack_for_root};

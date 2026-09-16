@@ -12,18 +12,20 @@ material_symbols! {
 
 pub fn TabBar(session: SessionRef) -> View {
     let th = theme();
-    let tabs: Vec<(String, bool, bool)> = {
+    let tabs: Vec<(String, bool, bool, bool)> = {
         let ws = session.ws.borrow();
         ws.tab_order
             .iter()
             .enumerate()
-            .filter_map(|(i, id)| {
-                let h = ws.buffers.get(id)?;
-                Some((
-                    h.buffer.title(),
-                    h.buffer.dirty(),
-                    i == ws.active,
-                ))
+            .map(|(i, tab)| {
+                let (title, dirty) = match tab {
+                    rext_core::EditorTab::File(id) => (
+                        ws.buffers.get(id).map(|h| h.buffer.title()).unwrap_or_else(|| "untitled".into()),
+                        ws.buffers.get(id).map(|h| h.buffer.dirty()).unwrap_or(false),
+                    ),
+                    other => (other.title(&ws), false),
+                };
+                (title, dirty, i == ws.active, matches!(tab, rext_core::EditorTab::File(_)))
             })
             .collect()
     };
@@ -31,7 +33,7 @@ pub fn TabBar(session: SessionRef) -> View {
     let items: Vec<View> = tabs
         .into_iter()
         .enumerate()
-        .map(|(i, (title, dirty, active))| {
+        .map(|(i, (title, dirty, active, _is_file))| {
             let s_sel = session.clone();
             let s_close = session.clone();
             Row(Modifier::new()

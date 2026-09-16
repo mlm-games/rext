@@ -52,16 +52,116 @@ struct FileDiff {
     /// Hunk index per Del/Add row position (parallel to rows).
     hunks: Vec<rext_core::DiffHunk>,
     staged: Vec<bool>,
+    /// False for commit/stash changeviews (Zed read-only diff editor).
+    editable: bool,
+    /// Short label for the tab header (commit sha / stash name).
+    origin: Option<String>,
 }
 
-fn file_diff(root: &std::path::Path, rel: &PathBuf) -> FileDiff {
-    let mut rows: Vec<DiffRow> = Vec::new();
-    let (hunks, staged, base, work) = match rext_core::git::hunk_view(root, rel) {
-        Some(view) => (view.hunks.hunks, view.staged, view.base_lines, view.work_lines),
+/// Which side-pair the diff view shows (Zed DiffTarget / DiffBase).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffTarget {
+    /// HEAD ↔ worktree (Zed ProjectDiff / Uncommitted).
+    Uncommitted,
+    /// HEAD ↔ index (Zed StagedDiff).
+    Staged,
+    /// index ↔ worktree (Zed UnstagedDiff).
+    Unstaged,
+    /// Single file working diff (Zed SoloDiffView).
+    Solo,
+    /// Past commit old ↔ new (Zed CommitView, read-only).
+    Commit(String),
+    /// Stash base ↔ stash (Zed CommitView stash, read-only).
+    Stash(usize),
+}
+
+/// (hunks, staged flags, base lines, work lines) for one file.
+fn diff_source(
+    session: &SessionRef,
+    target: &DiffTarget,
+    root: &std::path::Path,
+    rel: &PathBuf,
+) -> Option<(Vec<rext_core::DiffHunk>, Vec<bool>, Vec<String>, Vec<String>)> {
+    use rext_core::Buffer;
+    match target {
+        DiffTarget::Uncommitted | DiffTarget::Solo => {
+            let view = rext_core::git::hunk_view(root, rel)?;
+            let mut work = view.work_lines.clone();
+            // Unsaved buffer wins over disk (Zed edits the live buffer).
+            if let Some(live) = session.work_text_of(rel) {
+                let live_lines: Vec<String> = live.lines().map(|s| s.to_string()).collect();
+                if live_lines != work {
+                    let base_text = view.base_lines.join("\n");
+                    let buf = Buffer::from_str(&live);
+                    let hunks = rext_core::compute_diff(&base_text, &buf);
+                    let n = hunks.hunks.len();
+                    work = live_lines;
+                    return Some((hunks.hunks, vec![false; n], view.base_lines, work));
+                }
+            }
+            Some((view.hunks.hunks, view.staged, view.base_lines, work))
+        }
+        DiffTarget::Staged => {
+            let t = rext_core::git::file_texts(root, rel)?;
+            let buf = Buffer::from_str(&t.index);
+            let hunks = rext_core::compute_diff(&t.base, &buf);
+            let (hunks, n) = split_hunks(hunks);
+            let base = t.base.lines().map(|s| s.to_string()).collect();
+            let work = t.index.lines().map(|s| s.to_string()).collect();
+            Some((hunks, vec![true; n], base, work))
+        }
+        DiffTarget::Unstaged => {
+            let t = rext_core::git::file_texts(root, rel)?;
+            let mut work_text = t.work.clone();
+            if let Some(live) = session.work_text_of(rel) {
+                work_text = live;
+            }
+            let buf = Buffer::from_str(&work_text);
+            let hunks = rext_core::compute_diff(&t.index, &buf);
+            let (hunks, n) = split_hunks(hunks);
+            let base = t.index.lines().map(|s| s.to_string()).collect();
+            let work = work_text.lines().map(|s| s.to_string()).collect();
+            Some((hunks, vec![false; n], base, work))
+        }
+        DiffTarget::Commit(sha) => {
+            let old = rext_core::git::blob_at(root, sha, rel, true).unwrap_or_default();
+            let new = rext_core::git::blob_at(root, sha, rel, false).unwrap_or_default();
+            let buf = Buffer::from_str(&new);
+            let hunks = rext_core::compute_diff(&old, &buf);
+            let (hunks, n) = split_hunks(hunks);
+            Some((hunks, vec![false; n],
+                old.lines().map(|s| s.to_string()).collect(),
+                new.lines().map(|s| s.to_string()).collect()))
+        }
+        DiffTarget::Stash(index) => {
+            let files = rext_core::git::stash_files(root, *index);
+            let f = files.iter().find(|f| &f.path == rel)?;
+            let old = f.old_text.clone().unwrap_or_default();
+            let new = f.new_text.clone().unwrap_or_default();
+            let buf = Buffer::from_str(&new);
+            let hunks = rext_core::compute_diff(&old, &buf);
+            let (hunks, n) = split_hunks(hunks);
+            Some((hunks, vec![false; n],
+                old.lines().map(|s| s.to_string()).collect(),
+                new.lines().map(|s| s.to_string()).collect()))
+        }
+    }
+}
+
+fn split_hunks(h: rext_core::BufferDiff) -> (Vec<rext_core::DiffHunk>, usize) {
+    let n = h.hunks.len();
+    (h.hunks, n)
+}
+
+fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDiff {
+    let root = session.ws.borrow().root.clone();
+    let (hunks, staged, base, work) = match diff_source(session, target, &root, rel) {
+        Some(v) => v,
         None => {
-            return FileDiff { path: rel.clone(), rows, hunks: Vec::new(), staged: Vec::new() };
+            return FileDiff { path: rel.clone(), rows: Vec::new(), hunks: Vec::new(), staged: Vec::new(), editable: true, origin: None };
         }
     };
+    let mut rows: Vec<DiffRow> = Vec::new();
     let mut order: Vec<usize> = (0..hunks.len()).collect();
     order.sort_by_key(|&i| hunks[i].buffer_rows.start);
     let mut work_cur = 0usize;
@@ -152,19 +252,66 @@ fn file_diff(root: &std::path::Path, rel: &PathBuf) -> FileDiff {
         folded.extend(rest);
         rows = folded;
     }
-    FileDiff { path: rel.clone(), rows, hunks, staged }
+    FileDiff { path: rel.clone(), rows, hunks, staged, editable: true, origin: None }
 }
 
-fn collect(session: &SessionRef) -> Vec<FileDiff> {
+/// Attach target-derived flags (editability + origin label).
+fn with_target(mut fd: FileDiff, target: &DiffTarget) -> FileDiff {
+    match target {
+        DiffTarget::Commit(sha) => {
+            fd.editable = false;
+            fd.origin = Some(sha.chars().take(7).collect());
+        }
+        DiffTarget::Stash(i) => {
+            fd.editable = false;
+            fd.origin = Some(format!("stash@{{{i}}}"));
+        }
+        _ => {}
+    }
+    fd
+}
+
+fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>) -> Vec<FileDiff> {
     session.refresh_git();
     let root = session.ws.borrow().root.clone();
-    let entries = session.git_entries.borrow().clone();
+    let mut rels: Vec<PathBuf> = Vec::new();
+    match target {
+        DiffTarget::Uncommitted | DiffTarget::Staged | DiffTarget::Unstaged => {
+            let entries = session.git_entries.borrow().clone();
+            for e in entries.iter() {
+                let has = match target {
+                    DiffTarget::Staged => e.staging.has_staged(),
+                    DiffTarget::Unstaged => e.staging.has_unstaged(),
+                    _ => e.staging.has_unstaged() || e.status.is_created(),
+                };
+                if has && only.is_none_or(|o| o == &e.path) {
+                    rels.push(e.path.clone());
+                }
+            }
+        }
+        DiffTarget::Solo => {
+            if let Some(o) = only {
+                rels.push(o.clone());
+            }
+        }
+        DiffTarget::Commit(sha) => {
+            for f in rext_core::git::commit_files(&root, sha) {
+                if f.old_text != f.new_text && only.is_none_or(|o| o == &f.path) {
+                    rels.push(f.path);
+                }
+            }
+        }
+        DiffTarget::Stash(index) => {
+            for f in rext_core::git::stash_files(&root, *index) {
+                if only.is_none_or(|o| o == &f.path) {
+                    rels.push(f.path);
+                }
+            }
+        }
+    }
     let mut files: Vec<FileDiff> = Vec::new();
-    for e in entries
-        .iter()
-        .filter(|e| e.staging.has_unstaged() || e.status.is_created())
-    {
-        let fd = file_diff(&root, &e.path);
+    for rel in rels {
+        let fd = with_target(file_diff(session, target, &rel), target);
         if fd.rows.iter().any(|r| matches!(r, DiffRow::Del { .. } | DiffRow::Add { .. })) {
             files.push(fd);
         }
@@ -234,34 +381,68 @@ fn hunk_at(files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, u
     }
 }
 
-pub fn SplitDiffPanel(session: SessionRef) -> View {
+/// Zed pane-item entry: renders the diff for one workspace tab.
+pub fn DiffTabPanel(session: SessionRef, target: DiffTarget, only: Option<PathBuf>) -> View {
+    SplitDiffPanel(session, target, only)
+}
+
+pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<PathBuf>) -> View {
     let th = theme();
     let chrome = zed_chrome();
     session.refresh_diffs();
-    let files = Rc::new(collect(&session));
+    let files = Rc::new(collect(&session, &target, only.as_ref()));
     if files.is_empty() {
+        let empty = match &target {
+            DiffTarget::Commit(_) | DiffTarget::Stash(_) => "No changes in this commit.",
+            DiffTarget::Staged => "No staged changes.",
+            DiffTarget::Unstaged => "No unstaged changes.",
+            _ => "No uncommitted changes.",
+        };
         return Column(Modifier::new()
             .fill_max_size()
             .background(th.surface_container_low))
         .child(
             Box(Modifier::new().fill_max_size().padding(Dp(16.0))).child(
-                Text("No uncommitted changes.".to_string())
+                Text(empty.to_string())
                     .size(Sp(12.5))
                     .color(th.on_surface_variant),
             ),
         );
     }
 
-    // Expanded gaps persist across recompose (Zed excerpt expansion).
+    // Per-tab view state (Zed per-item excerpt state): scroll, expansion
+    // and selection are keyed by tab identity so switching tabs restores
+    // each tab's position instead of sharing one global offset.
+    let tab_key = match &target {
+        DiffTarget::Uncommitted => "uncommitted".to_string(),
+        DiffTarget::Staged => "staged".to_string(),
+        DiffTarget::Unstaged => "unstaged".to_string(),
+        DiffTarget::Solo => format!("solo:{}", only.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
+        DiffTarget::Commit(sha) => format!("commit:{sha}"),
+        DiffTarget::Stash(i) => format!("stash:{i}"),
+    };
+    // Zed move_to_entry autoscroll: opening a tab lands the caret on the
+    // first hunk of the focused file and centers it.
+    let want_focus = only.clone().or_else(|| files.first().map(|f| f.path.clone()));
+    if let Some(focus) = want_focus {
+        let caret_file = session.diff_caret().map(|(p, _, _)| p);
+        if caret_file.as_ref() != Some(&focus) {
+            let row = files.iter().find(|f| f.path == focus).and_then(|f| {
+                f.hunks.iter().map(|h| h.buffer_rows.start).min()
+            }).unwrap_or(0);
+            session.set_diff_caret(Some((focus, row, 0)));
+        }
+    }
     let expanded: Rc<RefCell<HashSet<(PathBuf, usize)>>> =
-        remember_with_key("rext:udiff_expanded", || RefCell::new(HashSet::new()));
-    let scroll: Rc<Cell<usize>> = remember_with_key("rext:udiff_scroll", || Cell::new(0));
+        remember_with_key(format!("rext:udiff_expanded:{tab_key}"), || RefCell::new(HashSet::new()));
+    let scroll: Rc<Cell<usize>> =
+        remember_with_key(format!("rext:udiff_scroll:{tab_key}"), || Cell::new(0));
     let metrics: Rc<RefCell<LineMetricsCache>> =
         remember_with_key("rext:udiff_metrics", || RefCell::new(LineMetricsCache::default()));
     // Diff-tab selection (char offsets into the flat visible text).
     // Zed selections live in the multibuffer; ours map back to the file.
     let diff_sel: Rc<RefCell<Option<(usize, usize)>>> =
-        remember_with_key("rext:udiff_sel", || RefCell::new(None));
+        remember_with_key(format!("rext:udiff_sel:{tab_key}"), || RefCell::new(None));
 
     let page_rows = 24usize;
     let split = *session.diff_split.get();
@@ -340,6 +521,18 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
     let m_hit_move = metrics.clone();
     let s_scroll = scroll.clone();
     let s_key = session.clone();
+    let drag_select: Rc<Cell<bool>> = remember_with_key("rext:diff_selecting", || Cell::new(false));
+    // Press anchor in flat offsets (Zed selection anchor): captured on
+    // every text press so drags always have a start; plain clicks collapse
+    // it back to None on release (caret only, no phantom select).
+    let drag_anchor: Rc<Cell<Option<usize>>> =
+        remember_with_key("rext:diff_anchor", || Cell::new(None));
+    let drag_select_down = drag_select.clone();
+    let drag_anchor_down = drag_anchor.clone();
+    let drag_select_move = drag_select.clone();
+    let drag_anchor_move = drag_anchor.clone();
+    let drag_select_up = drag_select.clone();
+    let drag_anchor_up = drag_anchor.clone();
     let f_key = files.clone();
     let e_key = expanded.clone();
     let s_key2 = scroll.clone();
@@ -449,13 +642,21 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                     }
                     _ => {
                         // Caret into the working-copy text (Zed excerpt caret).
+                        // Shift+click extends without re-arming drag; plain
+                        // click places the caret without selecting.
                         if let Some((file, work_row, col)) = hit_for(&f_down, &e_down, &s_down, ev.position.x, ev.position.y, x_shift) {
+                            if !ev.modifiers.shift {
+                                drag_select_down.set(true);
+                            }
                             let path = f_down[file].path.clone();
                             s_open_down.set_diff_caret(Some((path.clone(), work_row, col)));
                             // Mirror into the real buffer selection.
                             place_real_caret(&s_open_down, &path, work_row, col, ev.modifiers.shift);
-                            // Selection anchor = flat char offset.
+                            // Anchor for a potential drag (Zed press anchor).
+                            // Plain click: caret only — diff_sel stays None
+                            // until the pointer actually moves.
                             let off = flat_offset(&flat, row, col);
+                            drag_anchor_down.set(Some(off));
                             if ev.modifiers.shift {
                                 let mut s = sel_down.borrow_mut();
                                 if let Some((a, _)) = *s {
@@ -464,8 +665,19 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                                     *s = Some((off, off));
                                 }
                             } else {
-                                *sel_down.borrow_mut() = Some((off, off));
+                                *sel_down.borrow_mut() = None;
                             }
+                            ev.consume();
+                        } else if let Some((file, work_row, col)) = nearest_editable(&f_down, &flat, row) {
+                            // Del/header/gutter clicks: land on the nearest
+                            // editable row instead of killing the caret.
+                            if !ev.modifiers.shift {
+                                drag_select_down.set(true);
+                            }
+                            let path = f_down[file].path.clone();
+                            s_open_down.set_diff_caret(Some((path.clone(), work_row, col)));
+                            place_real_caret(&s_open_down, &path, work_row, col, false);
+                            *sel_down.borrow_mut() = None;
                             ev.consume();
                         } else {
                             s_open_down.set_diff_caret(None);
@@ -485,9 +697,14 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                     repose_core::request_frame();
                     return;
                 }
-                // Drag-select in flat space; mirror head into real buffer.
-                let sel = sel_move.borrow().clone();
-                let Some((anchor, _)) = sel else { return };
+                // Zed drag-select: only while a text press armed it. Plain
+                // hover must never mutate the selection (phantom-select bug).
+                if !drag_select_move.get() {
+                    return;
+                }
+                // Anchor comes from the press, not diff_sel: plain clicks
+                // leave diff_sel None until the pointer actually moves.
+                let Some(anchor) = drag_anchor_move.get() else { return };
                 let split_mode = *s_open_move.diff_split.get();
                 let div_x = s_open_move.diff_pane_w.with(|v| *v) * split_ratio(&s_open_move);
                 let x_shift = if split_mode { div_x + DIV_W } else { 0.0 };
@@ -505,19 +722,36 @@ pub fn SplitDiffPanel(session: SessionRef) -> View {
                 let col = LineMetricsCache::col_for_x(m, local_x).min(text.chars().count());
                 let off = flat_offset(&flat, row, col);
                 drop(mc);
-                *sel_move.borrow_mut() = Some((anchor, off));
+                // Collapse taps back to caret-only (Zed: release without
+                // movement = no selection); real drags keep the range.
+                if off == anchor {
+                    *sel_move.borrow_mut() = None;
+                } else {
+                    *sel_move.borrow_mut() = Some((anchor, off));
+                }
                 let path = f_move[file].path.clone();
                 s_open_move.set_diff_caret(Some((path.clone(), work_row, col)));
                 place_real_caret(&s_open_move, &path, work_row, col, true);
             })
             .on_pointer_up(move |_ev: PointerEvent| {
                 drag_up.set(false);
+                drag_select_up.set(false);
+                drag_anchor_up.set(None);
             })
             .on_key_event(move |ev: KeyEvent| {
                 diff_key(&s_key, &f_key, &e_key, &s_key2, &sel_key, page_rows, &ev)
             }),
         move |scope: &mut DrawScope| {
             let flat = flatten(&f_paint, &e_paint.borrow());
+            // Zed autoscroll: keep the diff caret visible, centering it
+            // when a tab opens on a far-away hunk (move_to_entry).
+            if let Some(row) = caret_flat_row(&sess_paint, &f_paint, &flat) {
+                let vis = (scope.size.height / LINE_H).ceil() as usize + 1;
+                let cur = s_paint.get();
+                if row < cur || row >= cur + vis {
+                    s_paint.set(row.saturating_sub(vis / 2));
+                }
+            }
             if *sess_paint.diff_split.get() {
                 paint_split(
                     scope,
@@ -554,6 +788,41 @@ fn split_ratio(session: &SessionRef) -> f32 {
     session.diff_split_ratio.with(|v| *v).clamp(0.1, 0.9)
 }
 
+/// Nearest editable (Same/Add) row at/around `row`: the row itself,
+/// else scanning outward. Used so Del/header clicks keep a live caret.
+fn nearest_editable(_files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, usize, usize)> {
+    let at = |i: usize| match flat.get(i) {
+        Some(FlatRow::Same { file, work_row, .. }) => Some((*file, *work_row, 0)),
+        Some(FlatRow::Add { file, work_row, text, .. }) => {
+            Some((*file, *work_row, text.chars().count()))
+        }
+        _ => None,
+    };
+    if row < flat.len() {
+        if let Some(hit) = at(row) {
+            return Some(hit);
+        }
+        let mut d = 1usize;
+        while row + d < flat.len() || d <= row {
+            if row + d < flat.len() {
+                if let Some(hit) = at(row + d) {
+                    return Some(hit);
+                }
+            }
+            if d <= row {
+                if let Some(hit) = at(row - d) {
+                    return Some(hit);
+                }
+            }
+            d += 1;
+            if d > flat.len() {
+                break;
+            }
+        }
+    }
+    None
+}
+
 /// Flat char offset of (flat row, col): rows joined with \n.
 fn flat_offset(flat: &[FlatRow], row: usize, col: usize) -> usize {
     let mut off = 0usize;
@@ -584,10 +853,8 @@ fn place_real_caret(session: &SessionRef, path: &PathBuf, work_row: usize, col: 
     let abs = root.join(path);
     let mut ws = session.ws.borrow_mut();
     // Find or open the buffer without disturbing the active tab.
-    let id = ws.tab_order.iter().find_map(|id| {
-        ws.buffers.get(id).and_then(|h| {
-            if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
-        })
+    let id = ws.buffers.iter().find_map(|(id, h)| {
+        if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
     }).or_else(|| {
         rext_core::Buffer::open(&abs).ok().map(|b| {
             let id = b.id;
@@ -754,10 +1021,7 @@ fn diff_key(
             }
             true
         }
-        Some(AppAction::ClosePalette) | Some(AppAction::TogglePalette)
-        | Some(AppAction::ToggleProjectSearch) | Some(AppAction::ToggleFind)
-        | Some(AppAction::FindNext) | Some(AppAction::FindPrev)
-        | Some(AppAction::ToggleGitPanel) | Some(AppAction::RestoreHunk) => false,
+        Some(_) => false,
         None => {
             // Buffer edit: route into the real file buffer at the caret.
             diff_edit(session, files, &flat, diff_sel, scroll, act.cmd, act.extend)
@@ -848,10 +1112,8 @@ fn diff_edit(
             let root = session.ws.borrow().root.clone();
             let abs = root.join(&path);
             let mut ws = session.ws.borrow_mut();
-            if let Some(id) = ws.tab_order.iter().find_map(|id| {
-                ws.buffers.get(id).and_then(|h| {
-                    if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
-                })
+            if let Some(id) = ws.buffers.iter().find_map(|(id, h)| {
+                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
             }) {
                 if let Some(h) = ws.buffers.get_mut(&id) {
                     match h.buffer.save() {
@@ -869,8 +1131,15 @@ fn diff_edit(
         Cmd::Cut | Cmd::Paste => {}
         _ => {}
     }
-    // Text edits go to the real buffer. Deleted rows are read-only.
+    // Text edits go to the real buffer. Deleted rows are read-only;
+    // read-only changeviews (commit/stash) swallow all edits.
+    // Del clicks land the caret on the nearest editable Same/Add row
+    // instead of clearing it (Zed excerpt caret never vanishes).
     let flat_row = caret_flat_row(session, files, flat).unwrap_or(0);
+    let editable = files.get(fi).is_some_and(|f| f.editable);
+    if !editable {
+        return true;
+    }
     if matches!(flat.get(flat_row), Some(FlatRow::Del { .. })) {
         return true; // consume: no-op like Zed's DeletedHunk regions.
     }
@@ -882,10 +1151,8 @@ fn diff_edit(
     let abs = root.join(&path);
     let id = {
         let mut ws = session.ws.borrow_mut();
-        match ws.tab_order.iter().find_map(|id| {
-            ws.buffers.get(id).and_then(|h| {
-                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
-            })
+        match ws.buffers.iter().find_map(|(id, h)| {
+            if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
         }) {
             Some(id) => id,
             None => match rext_core::Buffer::open(&abs) {
@@ -1566,6 +1833,8 @@ mod tests {
     fn sample_files() -> Vec<FileDiff> {
         vec![FileDiff {
             path: PathBuf::from("f.txt"),
+            editable: true,
+            origin: None,
             rows: vec![
                 DiffRow::Same { text: "alpha".into(), work_row: 0, base_row: 0 },
                 DiffRow::Del { text: "beta".into(), hunk: 0, base_row: 1 },
@@ -1618,5 +1887,22 @@ mod tests {
         assert!(all.contains("BETA"));
         let line = flat_slice(&flat, flat_offset(&flat, 3, 0), flat_offset(&flat, 3, 4));
         assert_eq!(line, "BETA");
+    }
+
+    #[test]
+    fn nearest_editable_never_kills_caret() {
+        let files = sample_files();
+        let flat = flatten(&files, &HashSet::new());
+        // flat: 0 header, 1 Same, 2 Del, 3 Add, 4 Same, 5 Gap, 6 Same
+        // Del row → nearest editable (Add below wins ties by scan order).
+        assert_eq!(nearest_editable(&files, &flat, 2), Some((0, 1, 4)));
+        // Header → first editable row.
+        assert_eq!(nearest_editable(&files, &flat, 0), Some((0, 0, 0)));
+        // Gap → neighbor editable.
+        assert!(nearest_editable(&files, &flat, 5).is_some());
+        // Same row → itself, col 0.
+        assert_eq!(nearest_editable(&files, &flat, 4), Some((0, 2, 0)));
+        // Empty view → None.
+        assert_eq!(nearest_editable(&[], &[], 0), None);
     }
 }
