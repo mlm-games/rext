@@ -37,6 +37,19 @@ use crate::session::SessionRef;
 use crate::symbols::{AppIcon, Symbols, tip_box};
 use repose_ui::TextStyle;
 
+/// Tab key for per-tab remembered state (scroll/expansion/selection).
+/// Shared with the find bar so bar-driven jumps reveal in the same space.
+pub fn tab_key_for(target: &DiffTarget, only: Option<&PathBuf>) -> String {
+    match target {
+        DiffTarget::Uncommitted => "uncommitted".to_string(),
+        DiffTarget::Staged => "staged".to_string(),
+        DiffTarget::Unstaged => "unstaged".to_string(),
+        DiffTarget::Solo => format!("solo:{}", only.map(|p| p.display().to_string()).unwrap_or_default()),
+        DiffTarget::Commit(sha) => format!("commit:{sha}"),
+        DiffTarget::Stash(i) => format!("stash:{i}"),
+    }
+}
+
 const CTX: usize = 3;
 
 #[derive(Clone)]
@@ -47,7 +60,7 @@ enum DiffRow {
     Gap { hidden: Vec<(String, usize, usize)> },
 }
 
-struct FileDiff {
+pub struct FileDiff {
     path: PathBuf,
     rows: Vec<DiffRow>,
     /// Hunk index per Del/Add row position (parallel to rows).
@@ -272,7 +285,7 @@ fn with_target(mut fd: FileDiff, target: &DiffTarget) -> FileDiff {
     fd
 }
 
-fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>) -> Vec<FileDiff> {
+pub fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>) -> Vec<FileDiff> {
     session.refresh_git();
     let root = session.ws.borrow().root.clone();
     let mut rels: Vec<PathBuf> = Vec::new();
@@ -322,7 +335,7 @@ fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>) ->
 
 /// Flat paint row with its source location.
 #[derive(Clone)]
-enum FlatRow {
+pub enum FlatRow {
     FileHeader(PathBuf),
     Same { text: String, file: usize, work_row: usize, base_row: usize },
     Del { text: String, file: usize, hunk: usize, base_row: usize },
@@ -330,7 +343,7 @@ enum FlatRow {
     Gap { file: usize, gap: usize, hidden: Vec<(String, usize, usize)> },
 }
 
-fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<FlatRow> {
+pub fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<FlatRow> {
     let mut out = Vec::new();
     for (fi, f) in files.iter().enumerate() {
         out.push(FlatRow::FileHeader(f.path.clone()));
@@ -551,6 +564,115 @@ fn caret_pair_row(session: &SessionRef, files: &[FileDiff], pairs: &[SplitRow]) 
     })
 }
 
+/// Zed buffer search inside the diff: match list over the painted rows
+/// (work-side text; base-only Del text is searchable too via the left
+/// pane, but caret jumps land on the work side like Zed's RHS editor).
+/// Each entry is (paint row, side, start col, end col, file, work row or
+/// None). Side 0 = left/base (split) or single (unified), 1 = right/work.
+/// Order per row is left-then-right so the paint loop's counter and the
+/// step index agree on which match is active.
+pub fn diff_find_matches(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    split: bool,
+) -> Vec<(usize, u8, usize, usize, usize, Option<usize>)> {
+    let Some(query) = find_search_query(session) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if split {
+        let pairs = pair_split(files, flat);
+        for (i, r) in pairs.iter().enumerate() {
+            match r {
+                SplitRow::Same { text, file, work_row, .. } => {
+                    for m in query.find_in_line(text) {
+                        out.push((i, 0, byte_to_col(text, m.start), byte_to_col(text, m.end), *file, Some(*work_row)));
+                    }
+                    for m in query.find_in_line(text) {
+                        out.push((i, 1, byte_to_col(text, m.start), byte_to_col(text, m.end), *file, Some(*work_row)));
+                    }
+                }
+                SplitRow::Change { del, add } => {
+                    if let Some(d) = del {
+                        for m in query.find_in_line(&d.text) {
+                            out.push((i, 0, byte_to_col(&d.text, m.start), byte_to_col(&d.text, m.end), d.file, None));
+                        }
+                    }
+                    if let Some(a) = add {
+                        for m in query.find_in_line(&a.text) {
+                            out.push((i, 1, byte_to_col(&a.text, m.start), byte_to_col(&a.text, m.end), a.file, Some(a.work_row)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        for (i, r) in flat.iter().enumerate() {
+            let (text, file, work) = match r {
+                FlatRow::Same { text, file, work_row, .. } => (text.clone(), *file, Some(*work_row)),
+                FlatRow::Add { text, file, work_row, .. } => (text.clone(), *file, Some(*work_row)),
+                FlatRow::Del { text, file, .. } => (text.clone(), *file, None),
+                _ => continue,
+            };
+            for m in query.find_in_line(&text) {
+                out.push((i, 0, byte_to_col(&text, m.start), byte_to_col(&text, m.end), file, work));
+            }
+        }
+    }
+    out
+}
+
+/// Step the find match inside the diff (Zed next/prev match): move the
+/// diff caret to the match, mirror into the real buffer, reveal the row.
+pub fn step_diff_find(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    scroll: &Rc<Cell<usize>>,
+    split: bool,
+    dir: i32,
+) {
+    let matches = diff_find_matches(session, files, flat, split);
+    if matches.is_empty() {
+        return;
+    }
+    let n = matches.len();
+    let cur = (*session.find_match_idx.get()).min(n - 1);
+    let next = ((cur as i32 + dir).rem_euclid(n as i32)) as usize;
+    session.find_match_idx.set(next);
+    jump_diff_to_match(session, files, flat, scroll, split, next);
+}
+
+/// Jump the diff caret to find match `idx` (work-side caret + real buffer
+/// mirror + Fit reveal of the paint row).
+pub fn jump_diff_to_match(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    scroll: &Rc<Cell<usize>>,
+    split: bool,
+    idx: usize,
+) {
+    let matches = diff_find_matches(session, files, flat, split);
+    let Some((paint_row, _, sc, _ec, file, work)) = matches.get(idx).cloned() else {
+        return;
+    };
+    // Fit-reveal the paint row in the painted space (pairs in split,
+    // flat in unified) — Zed autoscroll reveals the match even when the
+    // caret can't move (read-only DeletedHunk regions).
+    let vis = session.diff_vis_rows.with(|v| *v).max(1);
+    scroll.set(fit_row(scroll.get(), vis, paint_row));
+    let Some(work_row) = work else {
+        return;
+    };
+    let path = files[file].path.clone();
+    session.set_diff_caret(Some((path.clone(), work_row, sc)));
+    place_real_caret(session, &path, work_row, sc, false);
+    session.bump();
+}
+
 /// Hunk index + file for a pair row.
 fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
     match pairs.get(row)? {
@@ -683,14 +805,7 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     // Per-tab view state (Zed per-item excerpt state): scroll, expansion
     // and selection are keyed by tab identity so switching tabs restores
     // each tab's position instead of sharing one global offset.
-    let tab_key = match &target {
-        DiffTarget::Uncommitted => "uncommitted".to_string(),
-        DiffTarget::Staged => "staged".to_string(),
-        DiffTarget::Unstaged => "unstaged".to_string(),
-        DiffTarget::Solo => format!("solo:{}", only.as_ref().map(|p| p.display().to_string()).unwrap_or_default()),
-        DiffTarget::Commit(sha) => format!("commit:{sha}"),
-        DiffTarget::Stash(i) => format!("stash:{i}"),
-    };
+    let tab_key = tab_key_for(&target, only.as_ref());
     // Zed move_to_entry autoscroll: opening a tab lands the caret on the
     // first hunk of the focused file and centers it.
     let want_focus = only.clone().or_else(|| files.first().map(|f| f.path.clone()));
@@ -1382,6 +1497,8 @@ fn go_hunk(session: &SessionRef, files: &[FileDiff], file: usize, hi: usize, dir
 }
 
 /// Zed hunk keys + editing. Returns true when consumed.
+/// Find actions (Ctrl+F bar, F3/Shift+F3) route into the diff (Zed
+/// SearchableItem on the diff editor), not the file buffer.
 fn diff_key(
     session: &SessionRef,
     files: &Rc<Vec<FileDiff>>,
@@ -1538,6 +1655,44 @@ fn diff_key(
                 let root = session.ws.borrow().root.clone();
                 session.open_file(&root.join(&path));
             }
+            true
+        }
+        Some(AppAction::ToggleFind) => {
+            let was_open = *session.find_open.get();
+            if !was_open {
+                // Seed the bar from the diff selection (Zed seed query):
+                // slice the active selection out of the painted text.
+                let text = if split {
+                    let pairs = pair_split(files, &flat);
+                    pairs
+                        .iter()
+                        .map(|r| split_right_text(r))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    flat.iter().map(flat_text).collect::<Vec<_>>().join("\n")
+                };
+                if let Some((a, b)) = *diff_sel.borrow() {
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    if lo < hi {
+                        let chars: Vec<char> = text.chars().collect();
+                        let t: String = chars.get(lo..hi.min(chars.len())).map(|s| s.iter().collect()).unwrap_or_default();
+                        if !t.contains('\n') && !t.is_empty() && t.chars().count() <= 80 {
+                            session.find_query.set(t);
+                        }
+                    }
+                }
+                session.find_match_idx.set(0);
+            }
+            session.find_open.set(!was_open);
+            true
+        }
+        Some(AppAction::FindNext) => {
+            step_diff_find(session, files, &flat, scroll, split, 1);
+            true
+        }
+        Some(AppAction::FindPrev) => {
+            step_diff_find(session, files, &flat, scroll, split, -1);
             true
         }
         Some(_) => false,
@@ -2108,6 +2263,22 @@ fn paint_unified(
         offsets.push(row_off);
         row_off += flat_text(r).chars().count() + 1;
     }
+    // Find matches over the painted rows (Zed SearchableItem highlights):
+    // per flat row, char-col ranges; the active one paints stronger.
+    // Order matches diff_find_matches (unified: one entry per match).
+    let find_ranges: Vec<Vec<(usize, usize, bool)>> = if find_search_query(session).is_some() {
+        let ms = diff_find_matches(session, files, rows, false);
+        let active = (*session.find_match_idx.get()).min(ms.len().saturating_sub(1));
+        let mut per_row: Vec<Vec<(usize, usize, bool)>> = vec![Vec::new(); rows.len()];
+        for (mi, (row, _, s, e, _, _)) in ms.iter().enumerate() {
+            if let Some(slot) = per_row.get_mut(*row) {
+                slot.push((*s, *e, mi == active && !ms.is_empty()));
+            }
+        }
+        per_row
+    } else {
+        Vec::new()
+    };
 
     for (i, row) in rows.iter().skip(scroll).take(visible).enumerate() {
         let flat_idx = scroll + i;
@@ -2200,6 +2371,11 @@ fn paint_unified(
                         CODE_FAMILY,
                     );
                 }
+                // Find-match underlines (Zed buffer-search style: all
+                // subtle, active stronger).
+                if let Some(ranges) = find_ranges.get(flat_idx) {
+                    paint_find_underlines(scope, text, flat_idx, text_x, y, ranges, chrome, cache);
+                }
                 // Caret.
                 if let Some((ref cp, cw, cc)) = caret {
                     let here = match row {
@@ -2276,6 +2452,81 @@ fn fit_text(
     out
 }
 
+/// Find-match washes on one painted line (Zed buffer-search style: all
+/// subtle, active stronger). `ranges` are char cols into `text`.
+fn paint_find_underlines(
+    scope: &mut DrawScope,
+    text: &str,
+    flat_idx: usize,
+    text_x: f32,
+    y: f32,
+    ranges: &[(usize, usize, bool)],
+    chrome: &crate::chrome::EditorChrome,
+    cache: &mut LineMetricsCache,
+) {
+    if ranges.is_empty() || text.is_empty() {
+        return;
+    }
+    let m = cache.metrics(1, flat_idx, text, FONT_PX);
+    for (s, e, is_active) in ranges {
+        let x0 = text_x + LineMetricsCache::x_for_col(m, *s);
+        let x1 = text_x + LineMetricsCache::x_for_col(m, *e);
+        scope.draw_rect(
+            Rect {
+                x: x0,
+                y: y + LINE_H - 3.0,
+                w: (x1 - x0).max(2.0),
+                h: if *is_active { 3.0 } else { 1.5 },
+            },
+            if *is_active {
+                chrome.caret
+            } else {
+                chrome.gutter_fg
+            },
+            Px(0.0),
+        );
+    }
+}
+
+/// Zed buffer search inside the diff (SearchableItem on the diff
+/// editor): compiled find query, or None when the bar is closed/empty.
+fn find_search_query(session: &SessionRef) -> Option<rext_core::SearchQuery> {
+    if !*session.find_open.get() {
+        return None;
+    }
+    let q = session.find_query.get().clone();
+    if q.is_empty() {
+        return None;
+    }
+    let opts = rext_core::SearchOptions {
+        case_sensitive: *session.find_case.get(),
+        whole_word: *session.find_word.get(),
+        ..Default::default()
+    };
+    let query = if *session.find_regex.get() {
+        rext_core::SearchQuery::regex(&q, opts)
+    } else {
+        rext_core::SearchQuery::text(&q, opts)
+    };
+    query.ok()
+}
+
+fn byte_to_col(line: &str, b: usize) -> usize {
+    line.as_bytes()[..b.min(line.len())]
+        .iter()
+        .filter(|&&c| (c & 0xC0) != 0x80)
+        .count()
+}
+
+/// Char-col match ranges of the compiled find query in `text`.
+fn find_cols_in(query: &rext_core::SearchQuery, text: &str) -> Vec<(usize, usize)> {
+    query
+        .find_in_line(text)
+        .iter()
+        .map(|m| (byte_to_col(text, m.start), byte_to_col(text, m.end)))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_split(
     scope: &mut DrawScope,
@@ -2317,6 +2568,25 @@ fn paint_split(
         offsets.push(row_off);
         row_off += split_right_text(r).chars().count() + 1;
     }
+    // Find matches over the paired rows (Zed SearchableItem): the
+    // compiled query + active index; per-row washes paint inline below so
+    // left/right sides stay side-aware. Order matches diff_find_matches
+    // (left-then-right per pair row).
+    let find_query = find_search_query(session);
+    let find_total = find_query.as_ref().map(|q| {
+        pairs.iter().map(|r| match r {
+            SplitRow::Same { text, .. } => 2 * q.find_in_line(text).len(),
+            SplitRow::Change { del, add } => {
+                del.as_ref().map(|d| q.find_in_line(&d.text).len()).unwrap_or(0)
+                    + add.as_ref().map(|a| q.find_in_line(&a.text).len()).unwrap_or(0)
+            }
+            _ => 0,
+        }).sum::<usize>()
+    }).unwrap_or(0);
+    let find_active = (*session.find_match_idx.get()).min(find_total.saturating_sub(1));
+    // Global match counter across paint rows, same order as
+    // diff_find_matches (left-then-right per pair row).
+    let mut find_counter = 0usize;
 
     for (i, row) in pairs.iter().skip(scroll).take(visible).enumerate() {
         let flat_idx = scroll + i;
@@ -2348,6 +2618,17 @@ fn paint_split(
                     Px(FONT_PX * 0.85),
                 );
                 scope.draw_text_with_family(fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                if let Some(q) = find_query.as_ref() {
+                    let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, text)
+                        .iter()
+                        .map(|(s, e)| {
+                            let active = find_counter == find_active;
+                            find_counter += 1;
+                            (*s, *e, active)
+                        })
+                        .collect();
+                    paint_find_underlines(scope, text, flat_idx, l_text_x, y, &ranges, chrome, cache);
+                }
                 // Right: work number + sign + text + caret/selection.
                 scope.draw_text(
                     format!("{}", work_row + 1),
@@ -2356,6 +2637,17 @@ fn paint_split(
                     Px(FONT_PX * 0.85),
                 );
                 paint_split_rhs(scope, files, text, flat_idx, row, r_text_x, y + baseline, chrome, diff_sel, cache, &offsets, &caret);
+                if let Some(q) = find_query.as_ref() {
+                    let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, text)
+                        .iter()
+                        .map(|(s, e)| {
+                            let active = find_counter == find_active;
+                            find_counter += 1;
+                            (*s, *e, active)
+                        })
+                        .collect();
+                    paint_find_underlines(scope, text, flat_idx, r_text_x, y, &ranges, chrome, cache);
+                }
             }
             // Zed modified pair: old text left (red wash) + new text right
             // (green wash) on ONE screen row (5248 ↔ 5305). Del-only rows
@@ -2372,6 +2664,17 @@ fn paint_split(
                         scope.draw_text_with_family(fit_text(cache, flat_idx, d.text.as_str(), l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
                     }
                     paint_hunk_controls(scope, files, d.file, d.hunk, y, chrome);
+                    if let Some(q) = find_query.as_ref() {
+                        let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, &d.text)
+                            .iter()
+                            .map(|(s, e)| {
+                                let active = find_counter == find_active;
+                                find_counter += 1;
+                                (*s, *e, active)
+                            })
+                            .collect();
+                        paint_find_underlines(scope, &d.text, flat_idx, l_text_x, y, &ranges, chrome, cache);
+                    }
                 }
                 // Right (work) side.
                 if let Some(a) = add {
@@ -2381,6 +2684,17 @@ fn paint_split(
                     scope.draw_text("+".to_string(), Vec2 { x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
                     paint_word_for_add(scope, files, a.file, a.work_row, &a.text, flat_idx, r_text_x, y + baseline, chrome, cache);
                     paint_split_rhs(scope, files, a.text.as_str(), flat_idx, row, r_text_x, y + baseline, chrome, diff_sel, cache, &offsets, &caret);
+                    if let Some(q) = find_query.as_ref() {
+                        let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, &a.text)
+                            .iter()
+                            .map(|(s, e)| {
+                                let active = find_counter == find_active;
+                                find_counter += 1;
+                                (*s, *e, active)
+                            })
+                            .collect();
+                        paint_find_underlines(scope, &a.text, flat_idx, r_text_x, y, &ranges, chrome, cache);
+                    }
                 } else {
                     // Zed zero-height deleted marker on the right gutter.
                     scope.draw_rect(
@@ -2734,5 +3048,34 @@ mod tests {
         assert_eq!(fit_row(10, 5, 12), 10);
         assert_eq!(fit_row(10, 5, 10), 10);
         assert_eq!(fit_row(10, 5, 14), 10);
+    }
+
+    #[test]
+    fn find_cols_measure_char_cols() {
+        let q = rext_core::SearchQuery::text(
+            "beta",
+            rext_core::SearchOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(find_cols_in(&q, "beta BETA beta"), vec![(0, 4), (5, 9), (10, 14)]);
+        assert_eq!(byte_to_col("aéx", 1), 1);
+        assert_eq!(byte_to_col("aéx", 3), 2);
+    }
+
+    #[test]
+    fn tab_keys_cover_all_targets() {
+        use super::DiffTarget;
+        assert_eq!(tab_key_for(&DiffTarget::Uncommitted, None), "uncommitted");
+        assert_eq!(tab_key_for(&DiffTarget::Staged, None), "staged");
+        assert_eq!(tab_key_for(&DiffTarget::Unstaged, None), "unstaged");
+        assert_eq!(
+            tab_key_for(&DiffTarget::Solo, Some(&PathBuf::from("f.txt"))),
+            "solo:f.txt"
+        );
+        assert_eq!(
+            tab_key_for(&DiffTarget::Commit("abc123".into()), None),
+            "commit:abc123"
+        );
+        assert_eq!(tab_key_for(&DiffTarget::Stash(0), None), "stash:0");
     }
 }

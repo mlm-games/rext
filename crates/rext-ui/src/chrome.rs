@@ -11,6 +11,8 @@ pub struct EditorChrome {
     pub text: Color,
     pub caret: Color,
     pub selection: Color,
+    pub search_match: Color,
+    pub search_active_match: Color,
     pub border: Color,
     pub diff_added: Color,
     pub diff_modified: Color,
@@ -46,6 +48,10 @@ pub fn zed_chrome() -> EditorChrome {
         text: Color::from_rgb(0xAB, 0xB2, 0xBF),
         caret: Color::from_rgb(0x52, 0x8B, 0xFF),
         selection: Color::from_rgba(0x52, 0x8B, 0xFF, 0x40),
+        // Zed One Dark search highlights (`search.match_background`
+        // #74ade866, `search.active_match_background` #e8af7466).
+        search_match: Color::from_rgba(0x74, 0xAD, 0xE8, 0x66),
+        search_active_match: Color::from_rgba(0xE8, 0xAF, 0x74, 0x66),
         border: Color::from_rgb(0x36, 0x3C, 0x46),
         diff_added: Color::from_rgb(0x98, 0xC3, 0x79),
         diff_modified: Color::from_rgb(0xE5, 0xC0, 0x7B),

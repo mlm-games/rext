@@ -138,6 +138,12 @@ pub fn FindBar(session: SessionRef) -> View {
 }
 
 pub fn find_matches(session: &SessionRef) -> (usize, Vec<(usize, usize, usize)>) {
+    // In a diff tab the bar searches the painted diff rows (Zed
+    // SearchableItem on the diff editor); the count drives the bar and
+    // F3/Shift+F3 stepping.
+    if let Some(n) = diff_match_count(session) {
+        return (n, Vec::new());
+    }
     let q = session.find_query.get().clone();
     if q.is_empty() {
         return (0, Vec::new());
@@ -198,11 +204,71 @@ fn find_chip(session: SessionRef, label: &str, on: bool) -> View {
     )
 }
 
-fn jump_to_match(session: &SessionRef) {    let (_, matches) = find_matches(session);
+fn jump_to_match(session: &SessionRef) {
+    // Diff tabs jump inside the diff (caret + reveal); file tabs jump the
+    // active buffer.
+    if diff_jump_current(session) {
+        return;
+    }
+    let (_, matches) = find_matches(session);
     if matches.is_empty() {
         return;
     }
     let idx = (*session.find_match_idx.get()).min(matches.len() - 1);
     let (row, sc, _) = matches[idx];
     session.jump_to_active(Point { row, column: sc });
+}
+
+/// Match count for the active diff tab, if any (Zed SearchableItem).
+fn diff_match_count(session: &SessionRef) -> Option<usize> {
+    let (target, only) = diff_target_of(session)?;
+    let files = super::split_diff::collect(session, &target, only.as_ref());
+    let expanded = std::collections::HashSet::new();
+    let flat = super::split_diff::flatten(&files, &expanded);
+    let split = *session.diff_split.get();
+    Some(super::split_diff::diff_find_matches(session, &files, &flat, split).len())
+}
+
+/// Jump to the current find index inside the active diff tab.
+/// Returns true when a diff tab handled it.
+fn diff_jump_current(session: &SessionRef) -> bool {
+    let Some((target, only)) = diff_target_of(session) else {
+        return false;
+    };
+    let files = super::split_diff::collect(session, &target, only.as_ref());
+    if files.is_empty() {
+        return false;
+    };
+    let expanded = std::collections::HashSet::new();
+    let flat = super::split_diff::flatten(&files, &expanded);
+    let split = *session.diff_split.get();
+    let n = super::split_diff::diff_find_matches(session, &files, &flat, split).len();
+    if n == 0 {
+        return true;
+    }
+    let idx = (*session.find_match_idx.get()).min(n - 1);
+    // The tab's own scroll cell (same key as the panel) so Fit reveal
+    // lands in the painted space, not a throwaway offset.
+    let key = super::split_diff::tab_key_for(&target, only.as_ref());
+    let scroll: std::rc::Rc<std::cell::Cell<usize>> =
+        repose_core::prelude::remember_with_key(format!("rext:udiff_scroll:{key}"), || {
+            std::cell::Cell::new(0)
+        });
+    super::split_diff::jump_diff_to_match(session, &files, &flat, &scroll, split, idx);
+    true
+}
+
+/// (DiffTarget, only) for the active tab when it is a diff tab.
+fn diff_target_of(session: &SessionRef) -> Option<(super::split_diff::DiffTarget, Option<std::path::PathBuf>)> {
+    use super::split_diff::DiffTarget;
+    let tab = session.ws.borrow().active_tab().cloned()?;
+    match tab {
+        rext_core::EditorTab::Uncommitted => Some((DiffTarget::Uncommitted, None)),
+        rext_core::EditorTab::Staged => Some((DiffTarget::Staged, None)),
+        rext_core::EditorTab::Unstaged => Some((DiffTarget::Unstaged, None)),
+        rext_core::EditorTab::Solo(p) => Some((DiffTarget::Solo, Some(p))),
+        rext_core::EditorTab::Commit { sha, file } => Some((DiffTarget::Commit(sha), file)),
+        rext_core::EditorTab::Stash { index, file } => Some((DiffTarget::Stash(index), file)),
+        _ => None,
+    }
 }
