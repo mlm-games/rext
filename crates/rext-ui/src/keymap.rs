@@ -46,6 +46,9 @@ pub enum AppAction {
     StageHunk,
     UnstageHunk,
     RestoreHunk,
+    /// Zed git::RestoreAndNext (GitDiff context `ctrl-k ctrl-r`): restore
+    /// the hunk at the caret, then move to the next hunk with wrap-around.
+    RestoreHunkAndNext,
     OpenExcerpts,
     ToggleGitPanel,
 }
@@ -485,6 +488,7 @@ fn parse_action(name: &str, page_rows: usize) -> Option<(Cmd, Option<AppAction>,
         "git::StageHunk" => app(AppAction::StageHunk),
         "git::UnstageHunk" => app(AppAction::UnstageHunk),
         "git::Restore" => app(AppAction::RestoreHunk),
+        "git::RestoreAndNext" => app(AppAction::RestoreHunkAndNext),
         _ => None,
     }
 }
@@ -530,7 +534,7 @@ const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("Diff", "alt-enter", "buffer_search::SelectAllMatches"),
     ("Diff", "alt-y", "git::StageHunk"),
     ("Diff", "alt-shift-y", "git::UnstageHunk"),
-    ("Diff", "ctrl-k ctrl-r", "git::Restore"),
+    ("Diff", "ctrl-k ctrl-r", "git::RestoreAndNext"),
 ];
 
 // MARK: - keymap
@@ -846,7 +850,7 @@ pub fn initial_keymap_text() -> String {
 // - "key": null disables a chord; "unbind" disables one action on a chord.
 [
   { "context": "Editor", "bindings": { "ctrl-s": "editor::Save" } },
-  { "context": "Diff", "bindings": { "ctrl-k ctrl-r": "git::Restore" } },
+  { "context": "Diff", "bindings": { "ctrl-k ctrl-r": "git::RestoreAndNext" } },
   { "context": "Workspace", "bindings": { "ctrl-p": null } }
 ]
 "#
@@ -1169,13 +1173,14 @@ mod tests {
             )),
             "pending"
         );
+        // Zed GitDiff context: ctrl-k ctrl-r is RestoreAndNext.
         assert_eq!(
             action_name(keymap.translate_event(
                 &event(Key::Character('r'), true, false, false),
                 &diff,
                 24
             )),
-            "RestoreHunk"
+            "RestoreHunkAndNext"
         );
     }
 

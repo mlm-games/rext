@@ -312,6 +312,20 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
             run: Rc::new(|s| s.open_diff_tab(rext_core::EditorTab::Unstaged)),
         },
         Item {
+            label: "Git: Restore Hunk".into(),
+            detail: hint("git::Restore"),
+            run: Rc::new(|s| {
+                s.dispatch_restore(false);
+            }),
+        },
+        Item {
+            label: "Git: Restore Hunk and Next".into(),
+            detail: hint("git::RestoreAndNext"),
+            run: Rc::new(|s| {
+                s.dispatch_restore(true);
+            }),
+        },
+        Item {
             label: "Git: Stash All".into(),
             detail: "stash incl. untracked".into(),
             run: Rc::new(|s| s.git_stash_push(rext_core::git::StashKind::All)),

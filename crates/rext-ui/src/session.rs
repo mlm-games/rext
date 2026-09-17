@@ -994,6 +994,67 @@ impl Session {
         }
     }
 
+    /// Palette entry point for `git::Restore` / `git::RestoreAndNext`:
+    /// resolve the hunk under the diff caret in the active diff tab and
+    /// discard it; with `and_next`, move to the next hunk with wrap-around
+    /// (Zed `restore_and_next` shape).
+    pub fn dispatch_restore(self: &Rc<Self>, and_next: bool) {
+        use crate::panels::split_diff::{self, DiffTarget};
+        let tab = self.ws.borrow().active_tab().cloned();
+        let (target, only) = match tab {
+            Some(rext_core::EditorTab::Uncommitted) => (DiffTarget::Uncommitted, None),
+            Some(rext_core::EditorTab::Staged) => (DiffTarget::Staged, None),
+            Some(rext_core::EditorTab::Unstaged) => (DiffTarget::Unstaged, None),
+            Some(rext_core::EditorTab::Solo(p)) => (DiffTarget::Solo, Some(p)),
+            Some(rext_core::EditorTab::Commit { sha, file }) => (DiffTarget::Commit(sha), file),
+            Some(rext_core::EditorTab::Stash { index, file }) => (DiffTarget::Stash(index), file),
+            _ => return,
+        };
+        let files = split_diff::collect(self, &target, only.as_ref());
+        if files.is_empty() {
+            return;
+        }
+        let expanded = std::collections::HashSet::new();
+        let flat = split_diff::flatten(&files, &expanded);
+        let split = *self.diff_split.get();
+        let (caret_row, hunk) = if split {
+            let pairs = split_diff::pair_split(&files, &flat);
+            let row = split_diff::caret_pair_row(self, &files, &pairs).unwrap_or_else(|| {
+                pairs.iter().position(|r| matches!(r, split_diff::SplitRow::Change { .. })).unwrap_or(0)
+            });
+            (row, split_diff::hunk_at_pair(&files, &pairs, row))
+        } else {
+            let row = split_diff::caret_flat_row(self, &files, &flat).unwrap_or_else(|| {
+                flat.iter().position(|r| matches!(r, split_diff::FlatRow::Del { .. } | split_diff::FlatRow::Add { .. })).unwrap_or(0)
+            });
+            (row, split_diff::hunk_at(&files, &flat, row))
+        };
+        let _ = caret_row;
+        if let Some((file, hi)) = hunk {
+            self.git_discard_hunk(&files[file].path, hi);
+            if and_next {
+                // Fresh rows: hunk indices shift after the discard; jump
+                // to the next hunk after the preserved caret position.
+                let fresh = split_diff::collect(self, &target, only.as_ref());
+                if !fresh.is_empty() {
+                    let flat = split_diff::flatten(&fresh, &expanded);
+                    let at = if split {
+                        let pairs = split_diff::pair_split(&fresh, &flat);
+                        let r = split_diff::caret_pair_row(self, &fresh, &pairs).unwrap_or(0);
+                        split_diff::hunk_at_pair(&fresh, &pairs, r)
+                    } else {
+                        let r = split_diff::caret_flat_row(self, &fresh, &flat).unwrap_or(0);
+                        split_diff::hunk_at(&fresh, &flat, r)
+                    };
+                    match at {
+                        Some((ff, fh)) => split_diff::go_hunk(self, &fresh, ff, fh, 1),
+                        None => split_diff::go_first_hunk(self, &fresh),
+                    }
+                }
+            }
+        }
+    }
+
     pub fn git_commit(&self) {
         let msg = self.git_commit_msg.get().trim().to_string();
         if msg.is_empty() {

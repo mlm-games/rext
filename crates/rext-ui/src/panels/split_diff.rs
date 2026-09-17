@@ -61,7 +61,7 @@ enum DiffRow {
 }
 
 pub struct FileDiff {
-    path: PathBuf,
+    pub path: PathBuf,
     rows: Vec<DiffRow>,
     /// Hunk index per Del/Add row position (parallel to rows).
     hunks: Vec<rext_core::DiffHunk>,
@@ -379,7 +379,7 @@ pub fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<
 /// modified line shares one screen row on both sides (5248 ↔ 5305), instead
 /// of stacking Del blocks above Add blocks.
 #[derive(Clone)]
-enum SplitRow {
+pub enum SplitRow {
     Header(PathBuf),
     Gap { file: usize, gap: usize, hidden: Vec<(String, usize, usize)> },
     Same { text: String, file: usize, work_row: usize, base_row: usize },
@@ -404,7 +404,7 @@ struct AddSide {
 /// Zip flat Del/Add runs per hunk into shared screen rows (Zed LHS/RHS
 /// excerpt pairing). Same/Header/Gap pass through; leftover dels (pure
 /// deletion) and adds (pure addition) ride alone with an empty other side.
-fn pair_split(files: &[FileDiff], flat: &[FlatRow]) -> Vec<SplitRow> {
+pub fn pair_split(files: &[FileDiff], flat: &[FlatRow]) -> Vec<SplitRow> {
     fn hunk_of_add(files: &[FileDiff], file: usize, work_row: usize) -> Option<usize> {
         files
             .get(file)?
@@ -554,7 +554,7 @@ fn split_slice(pairs: &[SplitRow], lo: usize, hi: usize) -> String {
 }
 
 /// Pair row of the diff caret (work-side only; del-only rows carry no caret).
-fn caret_pair_row(session: &SessionRef, files: &[FileDiff], pairs: &[SplitRow]) -> Option<usize> {
+pub fn caret_pair_row(session: &SessionRef, files: &[FileDiff], pairs: &[SplitRow]) -> Option<usize> {
     let (path, work_row, _) = session.diff_caret()?;
     let fi = files.iter().position(|f| f.path == path)?;
     pairs.iter().position(|r| match r {
@@ -751,7 +751,7 @@ pub fn select_all_diff_find(
 }
 
 /// Hunk index + file for a pair row.
-fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
+pub fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
     match pairs.get(row)? {
         SplitRow::Change { del: Some(d), .. } => Some((d.file, d.hunk)),
         SplitRow::Change { del: None, add: Some(a) } => {
@@ -832,7 +832,7 @@ fn fit_split_visible(
 }
 /// Hunk index + file for the flat row (Del/Add rows carry it; Same rows
 /// resolve via work_row → hunk containing it).
-fn hunk_at(files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, usize)> {
+pub fn hunk_at(files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, usize)> {
     match flat.get(row)? {
         FlatRow::Del { file, hunk, .. } => Some((*file, *hunk)),
         FlatRow::Add { file, work_row, .. } => {
@@ -1022,6 +1022,8 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     let e_key = expanded.clone();
     let s_key2 = scroll.clone();
     let sel_key = diff_sel.clone();
+    let t_key = target.clone();
+    let o_key = only.clone();
 
     // Map a flat row + x offset to (file, work row, column).
     // `x_shift` moves into the right pane in split mode (0 = unified).
@@ -1307,7 +1309,7 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 drag_anchor_up.set(None);
             })
             .on_key_event(move |ev: KeyEvent| {
-                diff_key(&s_key, &f_key, &e_key, &s_key2, &sel_key, page_rows, &ev)
+                diff_key(&s_key, &f_key, &e_key, &s_key2, &sel_key, &t_key, o_key.clone(), page_rows, &ev)
             }),
         move |scope: &mut DrawScope| {
             let flat = flatten(&f_paint, &e_paint.borrow());
@@ -1559,7 +1561,7 @@ fn hunk_button_click(session: &SessionRef, files: &[FileDiff], file: usize, hi: 
 
 /// Zed `go_to_hunk_before_or_after_position`: jump caret to the next/prev
 /// hunk start with wrap-around.
-fn go_hunk(session: &SessionRef, files: &[FileDiff], file: usize, hi: usize, dir: i32) {
+pub fn go_hunk(session: &SessionRef, files: &[FileDiff], file: usize, hi: usize, dir: i32) {
     let n = files[file].hunks.len() as i32;
     if n == 0 {
         return;
@@ -1573,6 +1575,17 @@ fn go_hunk(session: &SessionRef, files: &[FileDiff], file: usize, hi: usize, dir
     session.bump();
 }
 
+/// Wrap to the first hunk in the view (Zed go-to-next wrap-around when
+/// the caret sits outside any hunk). No-op when there are no hunks.
+pub fn go_first_hunk(session: &SessionRef, files: &[FileDiff]) {
+    for (fi, f) in files.iter().enumerate() {
+        if !f.hunks.is_empty() {
+            go_hunk(session, files, fi, f.hunks.len() - 1, 1);
+            break;
+        }
+    }
+}
+
 /// Zed hunk keys + editing. Returns true when consumed.
 /// Find actions (Ctrl+F bar, F3/Shift+F3) route into the diff (Zed
 /// SearchableItem on the diff editor), not the file buffer.
@@ -1582,6 +1595,8 @@ fn diff_key(
     expanded: &Rc<RefCell<HashSet<(PathBuf, usize)>>>,
     scroll: &Rc<Cell<usize>>,
     diff_sel: &Rc<RefCell<Option<(usize, usize)>>>,
+    target: &DiffTarget,
+    only: Option<PathBuf>,
     page_rows: usize,
     ev: &KeyEvent,
 ) -> bool {
@@ -1698,10 +1713,40 @@ fn diff_key(
             true
         }
         Some(AppAction::RestoreHunk) => {
-            // Zed git::Restore (default ctrl-k ctrl-r): discard the hunk
-            // at the caret (undoable buffer edit, like the gutter path).
+            // Zed git::Restore (Editor context): discard the hunk at the
+            // caret, staying put (undoable buffer edit, like the gutter
+            // path).
             if let Some((file, hi)) = hunk_under(caret_row) {
                 session.git_discard_hunk(&files[file].path, hi);
+            }
+            true
+        }
+        Some(AppAction::RestoreHunkAndNext) => {
+            // Zed git::RestoreAndNext (GitDiff context `ctrl-k ctrl-r`):
+            // discard the hunk at the caret, then move to the next hunk
+            // after the (preserved) caret position with wrap-around.
+            // Re-collect after the discard: hunk indices shift, so the
+            // next-hunk jump resolves against fresh rows from the caret.
+            if let Some((file, hi)) = hunk_under(caret_row) {
+                session.git_discard_hunk(&files[file].path, hi);
+                let fresh = collect(session, target, only.as_ref());
+                if !fresh.is_empty() {
+                    let flat = flatten(&fresh, &expanded.borrow());
+                    let split = *session.diff_split.get();
+                    let (row, at) = if split {
+                        let pairs = pair_split(&fresh, &flat);
+                        let r = caret_pair_row(session, &fresh, &pairs).unwrap_or(0);
+                        (r, hunk_at_pair(&fresh, &pairs, r))
+                    } else {
+                        let r = caret_flat_row(session, &fresh, &flat).unwrap_or(0);
+                        (r, hunk_at(&fresh, &flat, r))
+                    };
+                    let _ = row;
+                    match at {
+                        Some((ff, fh)) => go_hunk(session, &fresh, ff, fh, 1),
+                        None => go_first_hunk(session, &fresh),
+                    }
+                }
             }
             true
         }
@@ -1771,7 +1816,7 @@ fn diff_key(
 /// fallback matched any row of the file and shadowed exact matches later
 /// in the list (caret painted on the wrong row, edits no-op'd as Del).
 /// Pure-deletion positions have no work row; callers handle None.
-fn caret_flat_row(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow]) -> Option<usize> {
+pub fn caret_flat_row(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow]) -> Option<usize> {
     let (path, work_row, _) = session.diff_caret()?;
     let fi = files.iter().position(|f| f.path == path)?;
     flat.iter().position(|r| match r {
