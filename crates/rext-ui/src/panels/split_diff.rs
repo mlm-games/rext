@@ -319,7 +319,9 @@ pub fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>
                 let has = match target {
                     DiffTarget::Staged => e.staging.has_staged(),
                     DiffTarget::Unstaged => e.staging.has_unstaged(),
-                    _ => e.staging.has_unstaged() || e.status.is_created(),
+                    // Zed DiffBase::Head: every changed entry (staged
+                    // included) — `git stage .` must not empty the tab.
+                    _ => e.staging.has_staged() || e.staging.has_unstaged() || e.status.is_created(),
                 };
                 if has && only.is_none_or(|o| o == &e.path) {
                     rels.push(e.path.clone());
