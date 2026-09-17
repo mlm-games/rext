@@ -114,11 +114,17 @@ struct Keystroke {
 impl Keystroke {
     fn from_event(ev: &KeyEvent) -> Option<Self> {
         let m = ev.modifiers;
+        // The platform mirrors Ctrl into `command` on non-macOS (repose
+        // `update_modifiers`: command = ctrl). Bindings only ever name one
+        // of the two, so a binding naming `ctrl` must not fail just because
+        // the platform also set `command` (and vice versa on macOS, where
+        // a bare Ctrl press sets command=false already).
+        let command = m.command && !m.ctrl;
         let mods = Mods {
             ctrl: m.ctrl,
             alt: m.alt,
             shift: m.shift,
-            command: m.command,
+            command,
             meta: m.meta,
         };
         let key = match ev.key {
@@ -1033,6 +1039,9 @@ mod tests {
     use repose_core::input::{KeyEventType, Modifiers};
 
     fn event(key: Key, ctrl: bool, shift: bool, alt: bool) -> KeyEvent {
+        // Mirror the real platform: repose `update_modifiers` sets
+        // command = ctrl on non-macOS, so tests exercise the same
+        // normalization path as live keypresses.
         KeyEvent {
             key,
             modifiers: Modifiers {
@@ -1040,7 +1049,7 @@ mod tests {
                 ctrl,
                 alt,
                 meta: false,
-                command: false,
+                command: if cfg!(target_os = "macos") { false } else { ctrl },
             },
             is_repeat: false,
             event_type: KeyEventType::Down,
@@ -1192,6 +1201,30 @@ mod tests {
                 24
             )),
             "RestoreHunkAndNext"
+        );
+    }
+
+    #[test]
+    fn ctrl_chord_matches_despite_platform_command_mirror() {
+        // Live regression: repose sets command=true alongside ctrl on
+        // Linux, which used to make every Ctrl binding NoMatch.
+        let mut keymap = Keymap::with_defaults();
+        let editor = ["Workspace", "Editor"];
+        assert_eq!(
+            action_name(keymap.translate_event(
+                &event(Key::Character('f'), true, false, false),
+                &editor,
+                24
+            )),
+            "ToggleFind"
+        );
+        assert_eq!(
+            action_name(keymap.translate_event(
+                &event(Key::Character('p'), true, false, false),
+                &editor,
+                24
+            )),
+            "TogglePalette"
         );
     }
 
