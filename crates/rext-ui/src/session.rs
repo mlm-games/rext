@@ -64,6 +64,12 @@ pub struct Session {
     pub find_case: Mutable<bool>,
     pub find_word: Mutable<bool>,
     pub find_regex: Mutable<bool>,
+    /// Zed BufferSearchBar replace row open (ctrl-h): find-bar
+    /// replacement field + ReplaceNext/ReplaceAll.
+    pub find_replace_open: Mutable<bool>,
+    /// Find-bar replacement text (Zed replacement editor; separate from
+    /// the project search tab's field).
+    pub find_replace: Mutable<String>,
     pub search_query: Mutable<String>,
     pub search_case: Mutable<bool>,
     pub search_word: Mutable<bool>,
@@ -1476,6 +1482,8 @@ pub fn use_session() -> SessionRef {
             find_case: Mutable::new(false),
             find_word: Mutable::new(false),
             find_regex: Mutable::new(false),
+            find_replace_open: Mutable::new(false),
+            find_replace: Mutable::new(String::new()),
             search_query: Mutable::new(String::new()),
             search_case: Mutable::new(false),
             search_word: Mutable::new(false),

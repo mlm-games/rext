@@ -16,6 +16,9 @@ material_symbols! {
     close: '\u{E5CD}',
     keyboard_arrow_up: '\u{E316}',
     keyboard_arrow_down: '\u{E313}',
+    replace: '\u{E8D9}',
+    replace_next: '\u{E938}',
+    replace_all: '\u{E8D9}',
 }
 
 pub fn FindBar(session: SessionRef) -> View {
@@ -53,6 +56,148 @@ pub fn FindBar(session: SessionRef) -> View {
     let case_on = *session.find_case.get();
     let word_on = *session.find_word.get();
     let regex_on = *session.find_regex.get();
+    let replace_on = *session.find_replace_open.get();
+    let s_replace_toggle = session.clone();
+    let s_rep = session.clone();
+    let s_rep_next = session.clone();
+    let s_rep_next_btn = session.clone();
+    let s_rep_all = session.clone();
+
+    let rtf = remember_with_key("rext:find_replace_tf", || {
+        RefCell::new(TextFieldState::new())
+    });
+    let rep = session.find_replace.get().clone();
+    if rtf.borrow().text != rep {
+        rtf.borrow_mut().text = rep;
+    }
+
+    let query_row = Row(Modifier::new()
+        .fill_max_width()
+        .gap(Dp(6.0))
+        .align_items(AlignItems::CENTER))
+    .child((
+        Icon(Symbols::search)
+            .size(Sp(15.0))
+            .color(th.on_surface_variant),
+        BasicTextField(
+            tf.clone(),
+            Modifier::new().flex_grow(1.0).height(Dp(30.0)),
+            "Find in buffer…",
+            TextFieldConfig {
+                on_change: Some(Rc::new(move |s: String| {
+                    s_tf.find_query.set(s);
+                    s_tf.find_match_idx.set(0);
+                })),
+                on_submit: Some(Rc::new(move |_: String| {
+                    // Zed BufferSearchBar Enter: confirm the query
+                    // (history) and step to the next match, staying in
+                    // the field for repeated Enters. (In_replace Enter
+                    // is intercepted by the preview handler below.)
+                    s_sub.push_search_history(&s_sub.find_query.get().clone());
+                    s_sub.find_match_idx.update(|v| {
+                        let (n, _) = find_matches(&s_sub);
+                        *v = if n == 0 { 0 } else { (*v + 1) % n };
+                    });
+                    jump_to_match(&s_sub);
+                })),
+                line_limits: repose_core::TextFieldLineLimits::SingleLine,
+                ..Default::default()
+            },
+        ),
+        Text(count_text)
+            .size(Sp(11.0))
+            .color(th.on_surface_variant),
+        Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
+            find_chip(s_case, "Aa", case_on),
+            find_chip(s_word, "W", word_on),
+            find_chip(s_regex, ".*", regex_on),
+            replace_toggle(s_replace_toggle, replace_on),
+        )),
+        Box(Modifier::new()
+            .size(Dp(22.0), Dp(22.0))
+            .on_click(move || {
+                s_prev.find_match_idx.update(|v| {
+                    let (n, _) = find_matches(&s_prev);
+                    *v = if n == 0 { 0 } else { (*v + n - 1) % n };
+                });
+                jump_to_match(&s_prev);
+            }))
+        .child(
+            Icon(Symbols::keyboard_arrow_up)
+                .size(Sp(15.0))
+                .color(th.on_surface_variant),
+        ),
+        Box(Modifier::new()
+            .size(Dp(22.0), Dp(22.0))
+            .on_click(move || {
+                s_next.find_match_idx.update(|v| {
+                    let (n, _) = find_matches(&s_next);
+                    *v = if n == 0 { 0 } else { (*v + 1) % n };
+                });
+                jump_to_match(&s_next);
+            }))
+        .child(
+            Icon(Symbols::keyboard_arrow_down)
+                .size(Sp(15.0))
+                .color(th.on_surface_variant),
+        ),
+        Box(Modifier::new()
+            .size(Dp(22.0), Dp(22.0))
+            .on_click(move || s_close.find_open.set(false)))
+        .child(
+            Icon(Symbols::close)
+                .size(Sp(14.0))
+                .color(th.on_surface_variant),
+        ),
+    ));
+
+    // Zed replace line (toggle): field + ReplaceNext + ReplaceAll.
+    let replace_row: View = if replace_on {
+        Row(Modifier::new()
+            .fill_max_width()
+            .gap(Dp(6.0))
+            .align_items(AlignItems::CENTER))
+        .child((
+            Box(Modifier::new().width(Dp(21.0))),
+            BasicTextField(
+                rtf,
+                Modifier::new().flex_grow(1.0).height(Dp(30.0)),
+                "Replace with…",
+                TextFieldConfig {
+                    on_change: Some(Rc::new(move |s: String| {
+                        s_rep.find_replace.set(s);
+                    })),
+                    on_submit: Some(Rc::new(move |_: String| {
+                        find_replace_next(&s_rep_next);
+                    })),
+                    line_limits: repose_core::TextFieldLineLimits::SingleLine,
+                    ..Default::default()
+                },
+            ),
+            Box(Modifier::new()
+                .size(Dp(22.0), Dp(22.0))
+                .on_click(move || {
+                    find_replace_next(&s_rep_next_btn);
+                }))
+            .child(
+                Icon(Symbols::replace_next)
+                    .size(Sp(15.0))
+                    .color(th.on_surface_variant),
+            ),
+            Box(Modifier::new()
+                .size(Dp(22.0), Dp(22.0))
+                .on_click(move || {
+                    find_replace_all(&s_rep_all);
+                }))
+            .child(
+                Icon(Symbols::replace_all)
+                    .size(Sp(15.0))
+                    .color(th.on_surface_variant),
+            ),
+        ))
+    } else {
+        Box(Modifier::new())
+    };
 
     Box(Modifier::new()
         .fill_max_width()
@@ -83,87 +228,27 @@ pub fn FindBar(session: SessionRef) -> View {
                     select_all_find_matches(&s);
                     return true;
                 }
+                // Zed BufferSearchBar in_replace keys: Enter replaces the
+                // next match, Ctrl+Enter replaces all. Outside replace
+                // mode Enter falls through to the field's on_submit
+                // (confirm + step next).
+                if ev.key == Key::Enter
+                    && !ev.modifiers.shift
+                    && !ev.modifiers.alt
+                    && *s.find_replace_open.get()
+                {
+                    if ev.modifiers.ctrl || ev.modifiers.command {
+                        find_replace_all(&s);
+                    } else {
+                        find_replace_next(&s);
+                    }
+                    return true;
+                }
                 false
             }
         }))
     .child(
-        Row(Modifier::new()
-            .fill_max_width()
-            .gap(Dp(6.0))
-            .align_items(AlignItems::CENTER))
-        .child((
-            Icon(Symbols::search)
-                .size(Sp(15.0))
-                .color(th.on_surface_variant),
-            BasicTextField(
-                tf.clone(),
-                Modifier::new().flex_grow(1.0).height(Dp(30.0)),
-                "Find in buffer…",
-                TextFieldConfig {
-                    on_change: Some(Rc::new(move |s: String| {
-                        s_tf.find_query.set(s);
-                        s_tf.find_match_idx.set(0);
-                    })),
-                    on_submit: Some(Rc::new(move |_: String| {
-                        // Zed BufferSearchBar Enter: confirm the query
-                        // (history) and step to the next match, staying in
-                        // the field for repeated Enters.
-                        s_sub.push_search_history(&s_sub.find_query.get().clone());
-                        s_sub.find_match_idx.update(|v| {
-                            let (n, _) = find_matches(&s_sub);
-                            *v = if n == 0 { 0 } else { (*v + 1) % n };
-                        });
-                        jump_to_match(&s_sub);
-                    })),
-                    line_limits: repose_core::TextFieldLineLimits::SingleLine,
-                    ..Default::default()
-                },
-            ),
-            Text(count_text)
-                .size(Sp(11.0))
-                .color(th.on_surface_variant),
-            Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-                find_chip(s_case, "Aa", case_on),
-                find_chip(s_word, "W", word_on),
-                find_chip(s_regex, ".*", regex_on),
-            )),
-            Box(Modifier::new()
-                .size(Dp(22.0), Dp(22.0))
-                .on_click(move || {
-                    s_prev.find_match_idx.update(|v| {
-                        let (n, _) = find_matches(&s_prev);
-                        *v = if n == 0 { 0 } else { (*v + n - 1) % n };
-                    });
-                    jump_to_match(&s_prev);
-                }))
-            .child(
-                Icon(Symbols::keyboard_arrow_up)
-                    .size(Sp(15.0))
-                    .color(th.on_surface_variant),
-            ),
-            Box(Modifier::new()
-                .size(Dp(22.0), Dp(22.0))
-                .on_click(move || {
-                    s_next.find_match_idx.update(|v| {
-                        let (n, _) = find_matches(&s_next);
-                        *v = if n == 0 { 0 } else { (*v + 1) % n };
-                    });
-                    jump_to_match(&s_next);
-                }))
-            .child(
-                Icon(Symbols::keyboard_arrow_down)
-                    .size(Sp(15.0))
-                    .color(th.on_surface_variant),
-            ),
-            Box(Modifier::new()
-                .size(Dp(22.0), Dp(22.0))
-                .on_click(move || s_close.find_open.set(false)))
-            .child(
-                Icon(Symbols::close)
-                    .size(Sp(14.0))
-                    .color(th.on_surface_variant),
-            ),
-        )),
+        Column(Modifier::new().fill_max_width().gap(Dp(6.0))).child((query_row, replace_row)),
     )
 }
 
@@ -234,6 +319,31 @@ fn find_chip(session: SessionRef, label: &str, on: bool) -> View {
     )
 }
 
+/// Zed ToggleReplace button (ctrl-h): selected state while the replace
+/// row is open.
+fn replace_toggle(session: SessionRef, on: bool) -> View {
+    let th = theme();
+    let s = session.clone();
+    Box(Modifier::new()
+        .padding(Dp(4.0))
+        .clip_rounded(Dp(4.0))
+        .background(if on {
+            th.secondary_container
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(Dp(1.0), th.outline_variant, Dp(4.0))
+        .on_click(move || {
+            s.find_replace_open.update(|v| *v = !*v);
+            s.bump();
+        }))
+    .child(
+        Icon(Symbols::replace)
+            .size(Sp(14.0))
+            .color(if on { th.on_surface } else { th.on_surface_variant }),
+    )
+}
+
 fn jump_to_match(session: &SessionRef) {
     // Diff tabs jump inside the diff (caret + reveal); file tabs jump the
     // active buffer.
@@ -284,6 +394,160 @@ fn select_all_find_matches(session: &SessionRef) {
     h.selections.replace_all_no_merge(sels);
     drop(ws);
     session.bump();
+}
+
+/// Zed search::ReplaceNext / ReplaceAll from the find bar: replace the
+/// active find match (then advance), or every match. File tabs edit the
+/// active buffer; diff tabs edit the underlying buffers of work-side
+/// matches (base-only hits are read-only, skipped). Each touched buffer
+/// gets one undoable "replace" transaction.
+pub fn find_replace_next(session: &SessionRef) {
+    if diff_replace_next(session) {
+        return;
+    }
+    use rext_core::Edit;
+    let Some(query) = find_search_query(session) else {
+        return;
+    };
+    let (_, matches) = find_matches(session);
+    if matches.is_empty() {
+        return;
+    }
+    let idx = (*session.find_match_idx.get()).min(matches.len() - 1);
+    let (row, sc, ec) = matches[idx];
+    let replacement = session.find_replace.get().clone();
+    let mut ws = session.ws.borrow_mut();
+    let Some(h) = ws.active_mut() else {
+        return;
+    };
+    let line = h.buffer.line(row);
+    let hit = char_col_to_byte(&line, sc)..char_col_to_byte(&line, ec);
+    let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
+        return;
+    };
+    let line_start = h.buffer.offset_of(Point { row, column: 0 });
+    let (s, e) = (line_start + sc, line_start + ec);
+    let caret = h.head();
+    h.history.begin("replace", caret);
+    let old = h.buffer.slice_chars(s, e);
+    h.history.apply(&mut h.buffer, Edit::Delete { at: s, text: old });
+    h.history.apply(&mut h.buffer, Edit::Insert { at: s, text: rep });
+    h.history.commit(caret);
+    drop(ws);
+    session.refresh_diffs();
+    // The next match slides into this index (replaced text rarely
+    // re-matches); clamp only.
+    session.bump();
+}
+
+/// Replace every find match in the active buffer (file tab). One undoable
+/// transaction; status reports the count.
+pub fn find_replace_all(session: &SessionRef) {
+    if diff_replace_all(session) {
+        return;
+    }
+    use rext_core::Edit;
+    let Some(query) = find_search_query(session) else {
+        return;
+    };
+    let (_, matches) = find_matches(session);
+    if matches.is_empty() {
+        return;
+    }
+    let replacement = session.find_replace.get().clone();
+    let mut ws = session.ws.borrow_mut();
+    let Some(h) = ws.active_mut() else {
+        return;
+    };
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (row, sc, ec) in &matches {
+        let line = h.buffer.line(*row);
+        let hit = char_col_to_byte(&line, *sc)..char_col_to_byte(&line, *ec);
+        let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
+            continue;
+        };
+        let line_start = h.buffer.offset_of(Point { row: *row, column: 0 });
+        edits.push((line_start + sc, line_start + ec, rep));
+    }
+    if edits.is_empty() {
+        return;
+    }
+    edits.sort_by(|a, b| b.0.cmp(&a.0));
+    let caret = h.head();
+    h.history.begin("replace", caret);
+    for (s, e, rep) in &edits {
+        let old = h.buffer.slice_chars(*s, *e);
+        h.history.apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
+        h.history.apply(&mut h.buffer, Edit::Insert { at: *s, text: rep.clone() });
+    }
+    h.history.commit(caret);
+    let count = edits.len();
+    ws.status = format!("replaced {count}");
+    drop(ws);
+    session.refresh_diffs();
+    session.bump();
+}
+
+/// Compiled find query from the bar (None when closed/empty/invalid).
+fn find_search_query(session: &SessionRef) -> Option<SearchQuery> {
+    let q = session.find_query.get().clone();
+    if q.is_empty() {
+        return None;
+    }
+    let opts = rext_core::SearchOptions {
+        case_sensitive: *session.find_case.get(),
+        whole_word: *session.find_word.get(),
+        ..Default::default()
+    };
+    let query = if *session.find_regex.get() {
+        SearchQuery::regex(&q, opts)
+    } else {
+        SearchQuery::text(&q, opts)
+    };
+    query.ok()
+}
+
+fn char_col_to_byte(line: &str, col: usize) -> usize {
+    line.chars().take(col).map(|c| c.len_utf8()).sum()
+}
+
+/// Zed search::ReplaceNext from the bar in a diff tab: replace the
+/// active work-side match. Returns true when a diff tab handled it.
+fn diff_replace_next(session: &SessionRef) -> bool {
+    let Some((target, only)) = diff_target_of(session) else {
+        return false;
+    };
+    let files = super::split_diff::collect(session, &target, only.as_ref());
+    if files.is_empty() {
+        return false;
+    }
+    let expanded = std::collections::HashSet::new();
+    let flat = super::split_diff::flatten(&files, &expanded);
+    let split = *session.diff_split.get();
+    let key = super::split_diff::tab_key_for(&target, only.as_ref());
+    let scroll: std::rc::Rc<std::cell::Cell<usize>> =
+        repose_core::prelude::remember_with_key(format!("rext:udiff_scroll:{key}"), || {
+            std::cell::Cell::new(0)
+        });
+    super::split_diff::replace_diff_find(session, &files, &flat, &scroll, split);
+    true
+}
+
+/// Zed search::ReplaceAll from the bar in a diff tab: replace every
+/// work-side match. Returns true when a diff tab handled it.
+fn diff_replace_all(session: &SessionRef) -> bool {
+    let Some((target, only)) = diff_target_of(session) else {
+        return false;
+    };
+    let files = super::split_diff::collect(session, &target, only.as_ref());
+    if files.is_empty() {
+        return false;
+    }
+    let expanded = std::collections::HashSet::new();
+    let flat = super::split_diff::flatten(&files, &expanded);
+    let split = *session.diff_split.get();
+    super::split_diff::replace_all_diff_find(session, &files, &flat, split);
+    true
 }
 
 /// Match count for the active diff tab, if any (Zed SearchableItem).
@@ -337,5 +601,18 @@ fn diff_target_of(session: &SessionRef) -> Option<(super::split_diff::DiffTarget
         rext_core::EditorTab::Commit { sha, file } => Some((DiffTarget::Commit(sha), file)),
         rext_core::EditorTab::Stash { index, file } => Some((DiffTarget::Stash(index), file)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn char_col_roundtrips_multibyte() {
+        assert_eq!(char_col_to_byte("aéx", 0), 0);
+        assert_eq!(char_col_to_byte("aéx", 1), 1);
+        assert_eq!(char_col_to_byte("aéx", 2), 3);
+        assert_eq!(char_col_to_byte("aéx", 3), 4);
     }
 }

@@ -269,6 +269,20 @@ pub fn EditorSurface(session: SessionRef) -> View {
                         jump_to_find(&s_key);
                         true
                     }
+                    Some(AppAction::ToggleReplace) => {
+                        // Zed search::ToggleReplace (ctrl-h): show/hide the
+                        // find-bar replacement row.
+                        s_key.find_replace_open.update(|v| *v = !*v);
+                        true
+                    }
+                    Some(AppAction::ReplaceNext) => {
+                        crate::panels::find_bar::find_replace_next(&s_key);
+                        true
+                    }
+                    Some(AppAction::ReplaceAll) => {
+                        crate::panels::find_bar::find_replace_all(&s_key);
+                        true
+                    }
                     None => {
                         s_key.dispatch(act.cmd, act.extend);
                         true

@@ -37,6 +37,13 @@ pub enum AppAction {
     ToggleFind,
     FindNext,
     FindPrev,
+    /// Zed search::ToggleReplace (ctrl-h): show/hide the find-bar
+    /// replacement row.
+    ToggleReplace,
+    /// Zed search::ReplaceNext: replace the active find match, advance.
+    ReplaceNext,
+    /// Zed search::ReplaceAll: replace every find match.
+    ReplaceAll,
     /// Zed search::SelectAllMatches (Alt+Enter in the bar): every find
     /// match becomes a selection.
     SelectAllFindMatches,
@@ -491,6 +498,9 @@ fn parse_action(name: &str, page_rows: usize) -> Option<(Cmd, Option<AppAction>,
         "workspace::ToggleFind" => app(AppAction::ToggleFind),
         "workspace::FindNext" => app(AppAction::FindNext),
         "workspace::FindPrev" => app(AppAction::FindPrev),
+        "search::ToggleReplace" => app(AppAction::ToggleReplace),
+        "search::ReplaceNext" => app(AppAction::ReplaceNext),
+        "search::ReplaceAll" => app(AppAction::ReplaceAll),
         "workspace::ClosePalette" => app(AppAction::ClosePalette),
         "workspace::ToggleGitPanel" => app(AppAction::ToggleGitPanel),
         "buffer_search::SelectAllMatches" => app(AppAction::SelectAllFindMatches),
@@ -517,6 +527,7 @@ const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("Workspace", "escape", "workspace::ClosePalette"),
     ("Workspace", "f3", "workspace::FindNext"),
     ("Workspace", "shift-f3", "workspace::FindPrev"),
+    ("Editor", "ctrl-h", "search::ToggleReplace"),
     ("Editor", "ctrl-s", "editor::Save"),
     ("Editor", "ctrl-z", "editor::Undo"),
     ("Editor", "ctrl-shift-z", "editor::Redo"),
@@ -1239,4 +1250,35 @@ mod tests {
         assert!(errors.is_empty());
         assert_eq!(sections.len(), 1);
     }
+    #[test]
+    fn replace_actions_parse() {
+        assert!(matches!(
+            parse_action("search::ToggleReplace", 24),
+            Some((_, Some(AppAction::ToggleReplace), _))
+        ));
+        assert!(matches!(
+            parse_action("search::ReplaceNext", 24),
+            Some((_, Some(AppAction::ReplaceNext), _))
+        ));
+        assert!(matches!(
+            parse_action("search::ReplaceAll", 24),
+            Some((_, Some(AppAction::ReplaceAll), _))
+        ));
+    }
+
+    #[test]
+    fn ctrl_h_toggles_replace() {
+        let mut keymap = Keymap::with_defaults();
+        let editor = ["Workspace", "Editor"];
+        let outcome = keymap.translate_event(
+            &event(Key::Character('h'), true, false, false),
+            &editor,
+            24,
+        );
+        assert!(matches!(
+            outcome,
+            TranslateOutcome::Action(Action { app: Some(AppAction::ToggleReplace), .. })
+        ));
+    }
+
 }

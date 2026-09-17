@@ -788,6 +788,175 @@ pub fn select_all_diff_find(
     session.bump();
 }
 
+/// Open (silently) or resolve the buffer id for a diff file path,
+/// without disturbing the active tab.
+fn diff_buffer_id(session: &SessionRef, root: &std::path::Path, path: &PathBuf) -> Option<rext_core::BufferId> {
+    let abs = root.join(path);
+    let mut ws = session.ws.borrow_mut();
+    ws.buffers.iter().find_map(|(id, h)| {
+        if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
+    }).or_else(|| {
+        rext_core::Buffer::open(&abs).ok().map(|b| {
+            let id = b.id;
+            ws.buffers.insert(id, rext_core::BufferHandle::new(b));
+            id
+        })
+    })
+}
+
+/// Zed search::ReplaceNext inside the diff: replace the active work-side
+/// match with the find-bar replacement (one undoable transaction), then
+/// advance. Base-only hits are read-only: revealed, caret untouched.
+pub fn replace_diff_find(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    scroll: &Rc<Cell<usize>>,
+    split: bool,
+) {
+    use rext_core::Edit;
+    let matches = diff_find_matches(session, files, flat, split);
+    if matches.is_empty() {
+        return;
+    }
+    let n = matches.len();
+    let idx = (*session.find_match_idx.get()).min(n - 1);
+    let Some((paint_row, _, sc, ec, file, work)) = matches.get(idx).cloned() else {
+        return;
+    };
+    let vis = session.diff_vis_rows.with(|v| *v).max(1);
+    scroll.set(fit_row(scroll.get(), vis, paint_row));
+    let Some(work_row) = work else {
+        return;
+    };
+    let replacement = session.find_replace.get().clone();
+    let root = session.ws.borrow().root.clone();
+    let path = files[file].path.clone();
+    let id = match diff_buffer_id(session, &root, &path) {
+        Some(id) => id,
+        None => return,
+    };
+    // Compiled query for regex capture expansion.
+    let q = session.find_query.get().clone();
+    let opts = rext_core::SearchOptions {
+        case_sensitive: *session.find_case.get(),
+        whole_word: *session.find_word.get(),
+        ..Default::default()
+    };
+    let query = if *session.find_regex.get() {
+        rext_core::SearchQuery::regex(&q, opts)
+    } else {
+        rext_core::SearchQuery::text(&q, opts)
+    };
+    let Ok(query) = query else {
+        return;
+    };
+    {
+        let mut ws = session.ws.borrow_mut();
+        let Some(h) = ws.buffers.get_mut(&id) else {
+            return;
+        };
+        let prow = work_row.min(h.buffer.len_lines().saturating_sub(1));
+        let line = h.buffer.line(prow);
+        let to_byte = |c: usize| line.chars().take(c).map(|c| c.len_utf8()).sum::<usize>();
+        let hit = to_byte(sc)..to_byte(ec);
+        let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
+            return;
+        };
+        let line_start = h.buffer.offset_of(Point { row: prow, column: 0 });
+        let llen = h.buffer.line_len(prow);
+        let (s, e) = (line_start + sc.min(llen), line_start + ec.min(llen));
+        let caret = h.head();
+        h.history.begin("replace", caret);
+        let old = h.buffer.slice_chars(s, e);
+        h.history.apply(&mut h.buffer, Edit::Delete { at: s, text: old });
+        h.history.apply(&mut h.buffer, Edit::Insert { at: s, text: rep });
+        h.history.commit(caret);
+    }
+    // Advance past the replaced match (it rarely re-matches); the next
+    // match slides into this index.
+    session.set_diff_caret(Some((path.clone(), work_row, sc)));
+    place_real_caret(session, &path, work_row, sc, false);
+    session.refresh_diffs();
+    session.bump();
+}
+
+/// Zed search::ReplaceAll inside the diff: replace every work-side match,
+/// grouped per file with one undoable transaction each.
+pub fn replace_all_diff_find(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow], split: bool) {
+    use rext_core::Edit;
+    let matches = diff_find_matches(session, files, flat, split);
+    if matches.is_empty() {
+        return;
+    }
+    let replacement = session.find_replace.get().clone();
+    let q = session.find_query.get().clone();
+    let opts = rext_core::SearchOptions {
+        case_sensitive: *session.find_case.get(),
+        whole_word: *session.find_word.get(),
+        ..Default::default()
+    };
+    let query = if *session.find_regex.get() {
+        rext_core::SearchQuery::regex(&q, opts)
+    } else {
+        rext_core::SearchQuery::text(&q, opts)
+    };
+    let Ok(query) = query else {
+        return;
+    };
+    let root = session.ws.borrow().root.clone();
+    let mut per_file: std::collections::HashMap<usize, Vec<(usize, usize, usize)>> =
+        std::collections::HashMap::new();
+    for (_, _, sc, ec, file, work) in &matches {
+        if let Some(w) = work {
+            per_file.entry(*file).or_default().push((*w, *sc, *ec));
+        }
+    }
+    let mut count = 0usize;
+    let mut touched = 0usize;
+    for (file, ranges) in per_file.iter() {
+        let path = files[*file].path.clone();
+        let id = match diff_buffer_id(session, &root, &path) {
+            Some(id) => id,
+            None => continue,
+        };
+        let mut ws = session.ws.borrow_mut();
+        let Some(h) = ws.buffers.get_mut(&id) else {
+            continue;
+        };
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for (row, sc, ec) in ranges {
+            let prow = (*row).min(h.buffer.len_lines().saturating_sub(1));
+            let line = h.buffer.line(prow);
+            let to_byte = |c: usize| line.chars().take(c).map(|c| c.len_utf8()).sum::<usize>();
+            let hit = to_byte(*sc)..to_byte(*ec);
+            let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
+                continue;
+            };
+            let line_start = h.buffer.offset_of(Point { row: prow, column: 0 });
+            let llen = h.buffer.line_len(prow);
+            edits.push((line_start + (*sc).min(llen), line_start + (*ec).min(llen), rep));
+        }
+        if edits.is_empty() {
+            continue;
+        }
+        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        let caret = h.head();
+        h.history.begin("replace", caret);
+        for (s, e, rep) in &edits {
+            let old = h.buffer.slice_chars(*s, *e);
+            h.history.apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
+            h.history.apply(&mut h.buffer, Edit::Insert { at: *s, text: rep.clone() });
+        }
+        h.history.commit(caret);
+        count += edits.len();
+        touched += 1;
+    }
+    session.ws.borrow_mut().status = format!("replaced {count} in {touched} files");
+    session.refresh_diffs();
+    session.bump();
+}
+
 /// Hunk index + file for a pair row.
 pub fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
     match pairs.get(row)? {
@@ -1888,6 +2057,18 @@ fn diff_key(
         }
         Some(AppAction::FindPrev) => {
             step_diff_find(session, files, &flat, scroll, split, -1);
+            true
+        }
+        Some(AppAction::ToggleReplace) => {
+            session.find_replace_open.update(|v| *v = !*v);
+            true
+        }
+        Some(AppAction::ReplaceNext) => {
+            crate::panels::find_bar::find_replace_next(session);
+            true
+        }
+        Some(AppAction::ReplaceAll) => {
+            crate::panels::find_bar::find_replace_all(session);
             true
         }
         Some(_) => false,
