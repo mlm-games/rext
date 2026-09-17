@@ -203,40 +203,48 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
     if *session.palette_search_mode.get() {
         return build_search_items(session, q);
     }
+    // Shortcut hints come from the live keymap (Zed keymap-editor
+    // display), so user rebinds reflect here without a restart.
+    let hint = |action: &str| session.binding_hint(action);
     let mut items: Vec<Item> = vec![
         Item {
+            label: "Preferences: Open Keymap".into(),
+            detail: "keymap.json".into(),
+            run: Rc::new(|s| s.open_keymap_file()),
+        },
+        Item {
             label: "File: Save".into(),
-            detail: "Ctrl+S".into(),
+            detail: hint("editor::Save"),
             run: Rc::new(|s| s.dispatch(Cmd::Save, false)),
         },
         Item {
             label: "Edit: Undo".into(),
-            detail: "Ctrl+Z".into(),
+            detail: hint("editor::Undo"),
             run: Rc::new(|s| s.dispatch(Cmd::Undo, false)),
         },
         Item {
             label: "Edit: Redo".into(),
-            detail: "Ctrl+Shift+Z".into(),
+            detail: hint("editor::Redo"),
             run: Rc::new(|s| s.dispatch(Cmd::Redo, false)),
         },
         Item {
             label: "Edit: Select All".into(),
-            detail: "Ctrl+A".into(),
+            detail: hint("editor::SelectAll"),
             run: Rc::new(|s| s.dispatch(Cmd::SelectAll, false)),
         },
         Item {
             label: "Edit: Copy".into(),
-            detail: "Ctrl+C".into(),
+            detail: hint("editor::Copy"),
             run: Rc::new(|s| s.dispatch(Cmd::Copy, false)),
         },
         Item {
             label: "Edit: Cut".into(),
-            detail: "Ctrl+X".into(),
+            detail: hint("editor::Cut"),
             run: Rc::new(|s| s.dispatch(Cmd::Cut, false)),
         },
         Item {
             label: "Edit: Paste".into(),
-            detail: "Ctrl+V".into(),
+            detail: hint("editor::Paste"),
             run: Rc::new(|s| s.dispatch(Cmd::Paste, false)),
         },
         Item {
@@ -274,7 +282,7 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
         },
         Item {
             label: "Git: Show Git Panel".into(),
-            detail: "Ctrl+Shift+G".into(),
+            detail: hint("workspace::ToggleGitPanel"),
             run: Rc::new(|s| {
                 s.git_panel_shown.set(true);
                 s.focus_git_panel(true);

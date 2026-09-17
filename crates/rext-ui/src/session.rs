@@ -5,11 +5,22 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::keymap;
+
 pub type SessionRef = Rc<Session>;
 
 pub struct Session {
     pub ws: RefCell<Workspace>,
     pub rev: Mutable<u64>,
+    /// Data-driven keybindings (Zed keymap): defaults plus the user
+    /// `keymap.json`, reloaded on change.
+    pub keymap: RefCell<keymap::Keymap>,
+    pub keymap_path: PathBuf,
+    pub keymap_mtime: RefCell<Option<std::time::SystemTime>>,
+    pub keymap_errors: RefCell<Vec<String>>,
+    /// Most recent keymap load error, surfaced in the status bar (Zed
+    /// keymap notification on partial load).
+    pub keymap_notice: Mutable<String>,
     pub palette_open: Mutable<bool>,
     pub palette_query: Mutable<String>,
     pub palette_sel: Mutable<usize>,
@@ -21,9 +32,6 @@ pub struct Session {
     /// Git History tab open (Zed GitPanelTab::History) + cached log.
     pub git_history_open: Mutable<bool>,
     pub git_history: RefCell<Vec<rext_core::git::CommitEntry>>,
-    /// Ctrl+K pressed inside the diff: next Ctrl+R restores the hunk
-    /// (Zed `git::Restore` two-key chord).
-    pub diff_restore_armed: Mutable<bool>,
     /// Commit chevron menu open (Zed render_git_commit_menu).
     pub git_commit_menu_open: Mutable<bool>,
     /// Remote chevron dropup open (Zed render_git_action_menu).
@@ -125,6 +133,45 @@ pub enum GitSort {
 impl Session {
     pub fn bump(&self) {
         self.rev.update(|r| *r = r.wrapping_add(1));
+    }
+
+    /// Zed keymap file watcher: reload the user keymap when the file
+    /// changed since the last lookup. Runs on each keypress, so the check
+    /// is a single mtime stat.
+    pub fn maybe_reload_keymap(&self) {
+        let current = keymap::keymap_mtime(&self.keymap_path);
+        if current == *self.keymap_mtime.borrow() {
+            return;
+        }
+        *self.keymap_mtime.borrow_mut() = current;
+        let (sections, mut errors) = keymap::load_user_file(&self.keymap_path);
+        let mut apply_errors = self.keymap.borrow_mut().set_user_bindings(sections);
+        errors.append(&mut apply_errors);
+        *self.keymap_errors.borrow_mut() = errors.clone();
+        self.keymap_notice.set(keymap_load_notice(&errors));
+        self.bump();
+    }
+
+    /// Zed `zed_actions::OpenKeymapFile`: write the starter template when
+    /// missing, then reveal the user keymap in the editor.
+    pub fn open_keymap_file(&self) {
+        if !self.keymap_path.exists() {
+            if let Some(parent) = self.keymap_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(err) = std::fs::write(&self.keymap_path, keymap::initial_keymap_text()) {
+                self.ws.borrow_mut().status = format!("keymap: {err}");
+                self.bump();
+                return;
+            }
+        }
+        self.open_file(&self.keymap_path);
+    }
+
+    /// Palette hint for an action's current binding (follows user
+    /// overrides). Empty when unbound.
+    pub fn binding_hint(&self, action: &str) -> String {
+        self.keymap.borrow().hint_for(action).unwrap_or_default()
     }
 
     pub fn record_command(&self, label: &str) {
@@ -1132,6 +1179,15 @@ impl Session {
     }
 }
 
+/// Zed keymap partial-load notice: first error, or a count.
+fn keymap_load_notice(errors: &[String]) -> String {
+    match errors {
+        [] => String::new(),
+        [first] => format!("keymap: {first}"),
+        [first, rest @ ..] => format!("keymap: {first} (+{} more)", rest.len()),
+    }
+}
+
 /// Ignore stack for `dir`: root stack + each `.gitignore` down the path.
 fn stack_for_path(root: &Path, dir: &Path) -> IgnoreStack {
     let mut stack = rext_core::stack_for_root(root);
@@ -1208,8 +1264,21 @@ pub fn use_session() -> SessionRef {
         // holds the composer borrow - a nested remember would panic with
         // "RefCell already borrowed". The Session itself is remembered, so
         // these Mutables persist across frames anyway.
+        // Load the user keymap once (Zed keymap file): parse + apply
+        // errors surface in the status bar; valid bindings still apply.
+        let keymap_path = keymap::keymap_path();
+        let (keymap_sections, mut keymap_errors) = keymap::load_user_file(&keymap_path);
+        let mut keymap = keymap::Keymap::with_defaults();
+        let mut apply_errors = keymap.set_user_bindings(keymap_sections);
+        keymap_errors.append(&mut apply_errors);
+        let keymap_notice = keymap_load_notice(&keymap_errors);
         Session {
             rev: Mutable::new(0u64),
+            keymap: RefCell::new(keymap),
+            keymap_path: keymap_path.clone(),
+            keymap_mtime: RefCell::new(keymap::keymap_mtime(&keymap_path)),
+            keymap_errors: RefCell::new(keymap_errors),
+            keymap_notice: Mutable::new(keymap_notice),
             palette_open: Mutable::new(false),
             palette_query: Mutable::new(String::new()),
             palette_sel: Mutable::new(0usize),
@@ -1217,7 +1286,6 @@ pub fn use_session() -> SessionRef {
             diff_caret_state: RefCell::new(None),
             git_history_open: Mutable::new(false),
             git_history: RefCell::new(Vec::new()),
-            diff_restore_armed: Mutable::new(false),
             git_commit_menu_open: Mutable::new(false),
             git_remote_menu_open: Mutable::new(false),
             diff_split: Mutable::new(true),

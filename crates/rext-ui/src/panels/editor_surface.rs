@@ -173,7 +173,12 @@ pub fn EditorSurface(session: SessionRef) -> View {
                 Vec2::ZERO // consumed
             })
             .on_key_event(move |ev: KeyEvent| {
-                let Some(act) = keymap::translate(&ev, page_rows) else {
+                let outcome = keymap::translate(&s_key, &ev, &["Workspace", "Editor"], page_rows);
+                let Some(act) = (match outcome {
+                    keymap::TranslateOutcome::Action(act) => Some(act),
+                    keymap::TranslateOutcome::Pending => return true,
+                    keymap::TranslateOutcome::NoMatch => None,
+                }) else {
                     return false;
                 };
                 match act.app {

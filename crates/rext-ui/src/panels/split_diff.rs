@@ -1585,41 +1585,12 @@ fn diff_key(
     page_rows: usize,
     ev: &KeyEvent,
 ) -> bool {
-    // Ctrl+K arms restore; the next Ctrl+R restores the hunk at caret.
-    if ev.modifiers.ctrl && !ev.modifiers.alt {
-        if let Key::Character('k') | Key::Character('K') = ev.key {
-            session.diff_restore_armed.set(true);
-            return true;
-        }
-        if let Key::Character('r') | Key::Character('R') = ev.key {
-            if *session.diff_restore_armed.get() {
-                session.diff_restore_armed.set(false);
-                if let Some((p, _, _)) = session.diff_caret() {
-                    let flat = flatten(files, &expanded.borrow());
-                    let row = if *session.diff_split.get() {
-                        let pairs = pair_split(files, &flat);
-                        caret_pair_row(session, files, &pairs).unwrap_or(0)
-                    } else {
-                        caret_flat_row(session, files, &flat).unwrap_or(0)
-                    };
-                    let hit = if *session.diff_split.get() {
-                        let pairs = pair_split(files, &flat);
-                        hunk_at_pair(files, &pairs, row)
-                    } else {
-                        hunk_at(files, &flat, row)
-                    };
-                    if let Some((file, hi)) = hit {
-                        session.git_discard_hunk(&files[file].path, hi);
-                        let _ = p;
-                        return true;
-                    }
-                }
-                return true;
-            }
-        }
-        session.diff_restore_armed.set(false);
-    }
-    let Some(act) = keymap::translate(ev, page_rows) else {
+    let outcome = keymap::translate(session, ev, &["Workspace", "Editor", "Diff"], page_rows);
+    let Some(act) = (match outcome {
+        keymap::TranslateOutcome::Action(act) => Some(act),
+        keymap::TranslateOutcome::Pending => return true,
+        keymap::TranslateOutcome::NoMatch => None,
+    }) else {
         return false;
     };
     let split = *session.diff_split.get();
@@ -1723,6 +1694,14 @@ fn diff_key(
             if let Some((file, hi)) = hunk_under(caret_row) {
                 session.git_toggle_hunk(&files[file].path, hi, false);
                 go_hunk(session, files, file, hi, 1);
+            }
+            true
+        }
+        Some(AppAction::RestoreHunk) => {
+            // Zed git::Restore (default ctrl-k ctrl-r): discard the hunk
+            // at the caret (undoable buffer edit, like the gutter path).
+            if let Some((file, hi)) = hunk_under(caret_row) {
+                session.git_discard_hunk(&files[file].path, hi);
             }
             true
         }

@@ -58,6 +58,24 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
             .size(Sp(11.0))
             .color(th.on_surface),
         Text(msg).size(Sp(11.0)).color(th.on_surface_variant),
+        // Keymap load errors (Zed keymap notification on partial load).
+        {
+            let notice = session.keymap_notice.get().clone();
+            if notice.is_empty() {
+                Box(Modifier::new())
+            } else {
+                let s = session.clone();
+                Box(Modifier::new()
+                    .padding(Dp(4.0))
+                    .clip_rounded(Dp(4.0))
+                    .on_click(move || s.open_keymap_file()))
+                .child(
+                    Text(format!("⚠ {notice}"))
+                        .size(Sp(11.0))
+                        .color(th.primary),
+                )
+            }
+        },
         Spacer(),
         if sel_len > 0 {
             Text(format!("{sel_len} selected"))

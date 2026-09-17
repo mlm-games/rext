@@ -16,6 +16,8 @@ repose-text = { workspace = true, features = ["monospace"] }
 portable-pty.workspace = true
 vte.workspace = true
 nucleo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 log.workspace = true
 anyhow.workspace = true
 unicode-segmentation.workspace = true
