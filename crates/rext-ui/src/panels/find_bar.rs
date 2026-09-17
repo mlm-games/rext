@@ -59,7 +59,33 @@ pub fn FindBar(session: SessionRef) -> View {
         .background(th.surface_container_high)
         .border(Dp(1.0), th.outline_variant, Dp(8.0))
         .clip_rounded(Dp(8.0))
-        .padding(Dp(8.0)))
+        .padding(Dp(8.0))
+        // Zed BufferSearchBar keys while the bar is composed (preview runs
+        // before the field): Shift+Enter steps to the previous match,
+        // Alt+Enter selects all matches. Tab is left to the framework's
+        // native focus navigation (returns to the searched view).
+        .on_preview_key_event({
+            let s = session.clone();
+            move |ev: KeyEvent| {
+                use repose_core::input::{Key, KeyEventType};
+                if ev.event_type != KeyEventType::Down {
+                    return false;
+                }
+                if ev.key == Key::Enter && ev.modifiers.shift && !ev.modifiers.alt {
+                    s.find_match_idx.update(|v| {
+                        let (n, _) = find_matches(&s);
+                        *v = if n == 0 { 0 } else { (*v + n - 1) % n };
+                    });
+                    jump_to_match(&s);
+                    return true;
+                }
+                if ev.key == Key::Enter && ev.modifiers.alt && !ev.modifiers.shift {
+                    select_all_find_matches(&s);
+                    return true;
+                }
+                false
+            }
+        }))
     .child(
         Row(Modifier::new()
             .fill_max_width()
@@ -79,6 +105,10 @@ pub fn FindBar(session: SessionRef) -> View {
                         s_tf.find_match_idx.set(0);
                     })),
                     on_submit: Some(Rc::new(move |_: String| {
+                        // Zed BufferSearchBar Enter: confirm the query
+                        // (history) and step to the next match, staying in
+                        // the field for repeated Enters.
+                        s_sub.push_search_history(&s_sub.find_query.get().clone());
                         s_sub.find_match_idx.update(|v| {
                             let (n, _) = find_matches(&s_sub);
                             *v = if n == 0 { 0 } else { (*v + 1) % n };
@@ -217,6 +247,43 @@ fn jump_to_match(session: &SessionRef) {
     let idx = (*session.find_match_idx.get()).min(matches.len() - 1);
     let (row, sc, _) = matches[idx];
     session.jump_to_active(Point { row, column: sc });
+}
+
+/// Zed search::SelectAllMatches from the bar: every find match becomes
+/// a selection. Diff tabs map back through the diff; file tabs select in
+/// the active buffer.
+fn select_all_find_matches(session: &SessionRef) {
+    if let Some((target, only)) = diff_target_of(session) {
+        let files = super::split_diff::collect(session, &target, only.as_ref());
+        if !files.is_empty() {
+            let expanded = std::collections::HashSet::new();
+            let flat = super::split_diff::flatten(&files, &expanded);
+            let split = *session.diff_split.get();
+            super::split_diff::select_all_diff_find(session, &files, &flat, split);
+            return;
+        }
+    }
+    // File tab: multi-cursor on every match in the active buffer.
+    let (_, matches) = find_matches(session);
+    if matches.is_empty() {
+        return;
+    }
+    let mut ws = session.ws.borrow_mut();
+    let Some(h) = ws.active_mut() else {
+        return;
+    };
+    let mut sels = Vec::new();
+    for (row, sc, ec) in &matches {
+        let s = Point { row: *row, column: *sc };
+        let e = Point { row: *row, column: *ec };
+        let mut sel = rext_core::Selection::caret(s);
+        sel.set_head(e, rext_core::SelectionGoal::None);
+        sels.push(sel);
+    }
+    h.history.seal();
+    h.selections.replace_all_no_merge(sels);
+    drop(ws);
+    session.bump();
 }
 
 /// Match count for the active diff tab, if any (Zed SearchableItem).

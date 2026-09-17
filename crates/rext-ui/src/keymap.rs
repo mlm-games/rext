@@ -8,7 +8,7 @@ pub struct Action {
     pub app: Option<AppAction>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppAction {
     TogglePalette,
     ToggleProjectSearch,
@@ -16,6 +16,9 @@ pub enum AppAction {
     ToggleFind,
     FindNext,
     FindPrev,
+    /// Zed search::SelectAllMatches (Alt+Enter in the bar): every find
+    /// match becomes a selection.
+    SelectAllFindMatches,
     GoToHunk,
     GoToPrevHunk,
     ExpandGap,
@@ -197,6 +200,15 @@ pub fn translate(ev: &KeyEvent, page_rows: usize) -> Option<Action> {
                 cmd: Cmd::Save,
                 extend: false,
                 app: Some(AppAction::ExpandGap),
+            });
+        }
+        // Zed BufferSearchBar: Alt+Enter selects all matches (kept free
+        // because OpenExcerpts lives on the palette/button, not a key).
+        Key::Enter if m.alt && !chord && !shift => {
+            return Some(Action {
+                cmd: Cmd::Save,
+                extend: false,
+                app: Some(AppAction::SelectAllFindMatches),
             });
         }
         _ => {}

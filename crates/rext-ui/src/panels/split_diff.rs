@@ -673,6 +673,83 @@ pub fn jump_diff_to_match(
     session.bump();
 }
 
+/// Zed search::SelectAllMatches inside the diff: every find match maps
+/// back to a buffer selection (multi-cursor, primary = last); the diff
+/// caret lands on the last match and the row reveals.
+/// Shared with the find bar (Alt+Enter in the field).
+pub fn select_all_diff_find(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    split: bool,
+) {
+    use rext_core::Selection;
+    let matches = diff_find_matches(session, files, flat, split);
+    if matches.is_empty() {
+        return;
+    }
+    // Group work-side matches per file; base-only hits have no buffer
+    // position and are skipped (read-only DeletedHunk regions).
+    let mut per_file: std::collections::HashMap<usize, Vec<(usize, usize, usize)>> =
+        std::collections::HashMap::new();
+    for (_, _, sc, ec, file, work) in &matches {
+        if let Some(w) = work {
+            per_file.entry(*file).or_default().push((*w, *sc, *ec));
+        }
+    }
+    if per_file.is_empty() {
+        return;
+    }
+    let root = session.ws.borrow().root.clone();
+    let mut last: Option<(PathBuf, usize, usize)> = None;
+    {
+        let mut ws = session.ws.borrow_mut();
+        for (file, ranges) in per_file.iter() {
+            let path = files[*file].path.clone();
+            let abs = root.join(&path);
+            let id = ws.buffers.iter().find_map(|(id, h)| {
+                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
+            }).or_else(|| {
+                rext_core::Buffer::open(&abs).ok().map(|b| {
+                    let id = b.id;
+                    ws.buffers.insert(id, rext_core::BufferHandle::new(b));
+                    id
+                })
+            });
+            let Some(id) = id else { continue };
+            let Some(h) = ws.buffers.get_mut(&id) else { continue };
+            let mut sels = Vec::new();
+            for (row, sc, ec) in ranges {
+                let prow = (*row).min(h.buffer.len_lines().saturating_sub(1));
+                let llen = h.buffer.line_len(prow);
+                let s = Point { row: prow, column: (*sc).min(llen) };
+                let e = Point { row: prow, column: (*ec).min(llen) };
+                let s = rext_core::clamp_point_pub(&h.buffer, s);
+                let e = rext_core::clamp_point_pub(&h.buffer, e);
+                let mut sel = Selection::caret(s);
+                sel.set_head(e, rext_core::SelectionGoal::None);
+                sels.push(sel);
+            }
+            if sels.is_empty() {
+                continue;
+            }
+            h.history.seal();
+            h.selections.replace_all_no_merge(sels);
+            if let Some((lr, lc, _)) = ranges.last() {
+                last = Some((path.clone(), *lr, *lc));
+            }
+            let _ = path;
+        }
+    }
+    // Caret + reveal follow the last match (Zed rotation convention:
+    // primary = last).
+    if let Some((path, row, col)) = last {
+        session.set_diff_caret(Some((path.clone(), row, col)));
+        place_real_caret(session, &path, row, col, false);
+    }
+    session.bump();
+}
+
 /// Hunk index + file for a pair row.
 fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
     match pairs.get(row)? {
@@ -1650,11 +1727,18 @@ fn diff_key(
             true
         }
         Some(AppAction::OpenExcerpts) => {
-            // Alt+Enter: open the focused file (Zed OpenExcerpts).
+            // Kept for palette/button callers (Zed OpenExcerpts).
             if let Some(path) = session.diff_focus_file() {
                 let root = session.ws.borrow().root.clone();
                 session.open_file(&root.join(&path));
             }
+            true
+        }
+        Some(AppAction::SelectAllFindMatches) => {
+            // Zed search::SelectAllMatches: every find match becomes a
+            // selection in the diff (mapped back to the buffer) or in the
+            // file buffer. Returns focus to the diff/file, not the bar.
+            select_all_diff_find(session, files, &flat, split);
             true
         }
         Some(AppAction::ToggleFind) => {
