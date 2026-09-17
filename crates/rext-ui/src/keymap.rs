@@ -43,6 +43,13 @@ pub enum AppAction {
     GoToHunk,
     GoToPrevHunk,
     ExpandGap,
+    /// Zed project_search::ToggleAllSearchResults (ctrl-shift-enter in the
+    /// search bar): collapse all result files when any is open, else
+    /// expand all (Zed update_results_visibility).
+    ToggleAllSearchResults,
+    /// Zed editor::ToggleFold (ctrl-{ / `z normal`): fold/unfold the file
+    /// at the caret in a diff tab.
+    ToggleFileFold,
     StageHunk,
     UnstageHunk,
     RestoreHunk,
@@ -485,6 +492,8 @@ fn parse_action(name: &str, page_rows: usize) -> Option<(Cmd, Option<AppAction>,
         "diff::GoToPrevHunk" => app(AppAction::GoToPrevHunk),
         "diff::ExpandGap" => app(AppAction::ExpandGap),
         "diff::OpenExcerpts" => app(AppAction::OpenExcerpts),
+        "project_search::ToggleAllSearchResults" => app(AppAction::ToggleAllSearchResults),
+        "editor::ToggleFold" => app(AppAction::ToggleFileFold),
         "git::StageHunk" => app(AppAction::StageHunk),
         "git::UnstageHunk" => app(AppAction::UnstageHunk),
         "git::Restore" => app(AppAction::RestoreHunk),
@@ -531,6 +540,8 @@ const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("Diff", "f8", "diff::GoToHunk"),
     ("Diff", "shift-f8", "diff::GoToPrevHunk"),
     ("Diff", "shift-enter", "diff::ExpandGap"),
+    ("Diff", "ctrl-shift-enter", "project_search::ToggleAllSearchResults"),
+    ("Diff", "ctrl-{", "editor::ToggleFold"),
     ("Diff", "alt-enter", "buffer_search::SelectAllMatches"),
     ("Diff", "alt-y", "git::StageHunk"),
     ("Diff", "alt-shift-y", "git::UnstageHunk"),

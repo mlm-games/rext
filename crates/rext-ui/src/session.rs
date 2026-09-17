@@ -1147,6 +1147,113 @@ impl Session {
         self.bump();
     }
 
+    /// Zed buffer fold-state API for diff tabs (the "way to set them"):
+    /// fold (hide a file's rows under its header), unfold, toggle, and
+    /// collapse-all/expand-all. State lives in per-tab remembered cells
+    /// keyed like the panel (`rext:udiff_folded:{key}`) so palette/keys
+    /// and the panel share one source of truth.
+    fn diff_fold_key(&self) -> Option<String> {
+        use super::panels::split_diff::tab_key_for;
+        let tab = self.ws.borrow().active_tab().cloned()?;
+        let (target, only) = match tab {
+            rext_core::EditorTab::Uncommitted => (super::panels::split_diff::DiffTarget::Uncommitted, None),
+            rext_core::EditorTab::Staged => (super::panels::split_diff::DiffTarget::Staged, None),
+            rext_core::EditorTab::Unstaged => (super::panels::split_diff::DiffTarget::Unstaged, None),
+            rext_core::EditorTab::Solo(p) => (super::panels::split_diff::DiffTarget::Solo, Some(p)),
+            rext_core::EditorTab::Commit { sha, file } => (super::panels::split_diff::DiffTarget::Commit(sha), file),
+            rext_core::EditorTab::Stash { index, file } => (super::panels::split_diff::DiffTarget::Stash(index), file),
+            _ => return None,
+        };
+        Some(tab_key_for(&target, only.as_ref()))
+    }
+
+    /// Fold set for the active diff tab (Zed Editor::folded_buffers).
+    pub fn diff_folded_files(&self) -> std::collections::HashSet<std::path::PathBuf> {
+        use repose_core::prelude::remember_with_key;
+        let Some(key) = self.diff_fold_key() else {
+            return Default::default();
+        };
+        let cell: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>>> =
+            remember_with_key(format!("rext:udiff_folded:{key}"), || {
+                std::cell::RefCell::new(Default::default())
+            });
+        cell.borrow().clone()
+    }
+
+    /// Zed Editor::fold_buffer / unfold_buffer.
+    pub fn set_diff_file_folded(&self, path: &std::path::Path, folded: bool) {
+        use repose_core::prelude::remember_with_key;
+        let Some(key) = self.diff_fold_key() else {
+            return;
+        };
+        let cell: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>>> =
+            remember_with_key(format!("rext:udiff_folded:{key}"), || {
+                std::cell::RefCell::new(Default::default())
+            });
+        {
+            let mut f = cell.borrow_mut();
+            if folded {
+                f.insert(path.to_path_buf());
+            } else {
+                f.remove(path);
+            }
+        }
+        self.bump();
+    }
+
+    /// Zed editor::ToggleFold on the file at the caret.
+    pub fn toggle_diff_file_fold(&self) {
+        let Some((path, _, _)) = self.diff_caret() else {
+            return;
+        };
+        let folded = self.diff_folded_files();
+        self.set_diff_file_folded(&path, !folded.contains(&path));
+    }
+
+    /// Zed toggle_fold_all: any open file → fold all, else unfold all.
+    pub fn toggle_all_diff_files(self: &SessionRef) {
+        use super::panels::split_diff::{DiffTarget, collect};
+        let tab = self.ws.borrow().active_tab().cloned();
+        let Some(tab) = tab else {
+            return;
+        };
+        let (target, only) = match &tab {
+            rext_core::EditorTab::Uncommitted => (DiffTarget::Uncommitted, None),
+            rext_core::EditorTab::Staged => (DiffTarget::Staged, None),
+            rext_core::EditorTab::Unstaged => (DiffTarget::Unstaged, None),
+            rext_core::EditorTab::Solo(p) => (DiffTarget::Solo, Some(p.clone())),
+            rext_core::EditorTab::Commit { sha, file } => (DiffTarget::Commit(sha.clone()), file.clone()),
+            rext_core::EditorTab::Stash { index, file } => (DiffTarget::Stash(*index), file.clone()),
+            _ => return,
+        };
+        let files = collect(self, &target, only.as_ref());
+        if files.is_empty() {
+            return;
+        }
+        let folded = self.diff_folded_files();
+        let all_folded = files.iter().all(|f| folded.contains(&f.path));
+        for f in &files {
+            self.set_diff_file_folded(&f.path, !all_folded);
+        }
+    }
+
+    /// Zed ProjectSearchView toggle-all (collapse/expand all result files)
+    /// for the active search tab.
+    pub fn toggle_all_search_results(self: &SessionRef) {
+        use std::collections::HashSet;
+        let tab = self.ws.borrow().active_tab().cloned();
+        let Some(rext_core::EditorTab::Search(query)) = tab else {
+            return;
+        };
+        let tab_key = format!("search:{query}");
+        let collapsed: std::rc::Rc<std::cell::RefCell<HashSet<std::path::PathBuf>>> =
+            repose_core::prelude::remember_with_key(format!("rext:search_collapsed:{tab_key}"), || {
+                std::cell::RefCell::new(HashSet::new())
+            });
+        let hits = self.run_search();
+        super::panels::search_view::toggle_all_files(self, &hits, &collapsed);
+    }
+
     /// Diff-tab caret (Zed excerpt caret): (file path, work-buffer row, col).
     pub fn diff_caret(&self) -> Option<(std::path::PathBuf, usize, usize)> {
         self.diff_caret_state.borrow().clone()

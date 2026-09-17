@@ -312,6 +312,20 @@ fn build_items(session: &SessionRef, q: &str) -> Vec<Item> {
             run: Rc::new(|s| s.open_diff_tab(rext_core::EditorTab::Unstaged)),
         },
         Item {
+            label: "Diff: Fold/Unfold File at Caret".into(),
+            detail: hint("editor::ToggleFold"),
+            run: Rc::new(|s| {
+                s.toggle_diff_file_fold();
+            }),
+        },
+        Item {
+            label: "Search: Collapse/Expand All Results".into(),
+            detail: hint("project_search::ToggleAllSearchResults"),
+            run: Rc::new(|s| {
+                s.toggle_all_search_results();
+            }),
+        },
+        Item {
             label: "Git: Restore Hunk".into(),
             detail: hint("git::Restore"),
             run: Rc::new(|s| {

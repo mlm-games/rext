@@ -72,6 +72,29 @@ pub struct FileDiff {
     origin: Option<String>,
 }
 
+/// Zed buffer-header hit zones on a file header row, left to right
+/// (Zed render_buffer_header: chevron, stage checkbox, filename).
+/// x is canvas px from the panel's left edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderHit {
+    Fold,
+    Stage,
+    Open,
+}
+
+/// Classify an x position on a file header row (Zed header control
+/// layout: chevron at the gutter slot, stage checkbox next, filename
+/// fills the rest).
+pub fn header_hit_at(x: f32) -> HeaderHit {
+    if x < 22.0 {
+        HeaderHit::Fold
+    } else if x < 42.0 {
+        HeaderHit::Stage
+    } else {
+        HeaderHit::Open
+    }
+}
+
 /// Which side-pair the diff view shows (Zed DiffTarget / DiffBase).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffTarget {
@@ -344,9 +367,22 @@ pub enum FlatRow {
 }
 
 pub fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<FlatRow> {
+    flatten_folded(files, expanded, &HashSet::new())
+}
+
+/// Zed fold_buffer-aware flatten: folded files emit their header only.
+pub fn flatten_folded(
+    files: &[FileDiff],
+    expanded: &HashSet<(PathBuf, usize)>,
+    folded: &HashSet<PathBuf>,
+) -> Vec<FlatRow> {
     let mut out = Vec::new();
     for (fi, f) in files.iter().enumerate() {
         out.push(FlatRow::FileHeader(f.path.clone()));
+        // Zed fold_buffer: folded files hide all rows under the header.
+        if folded.contains(&f.path) {
+            continue;
+        }
         let mut gap_idx = 0usize;
         for r in &f.rows {
             match r {
@@ -1084,7 +1120,8 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let rows = (delta.y / LINE_H).round() as isize;
                 if rows != 0 {
                     // Split scrolls paired screen rows, not flat rows.
-                    let flat = flatten(&f_wheel, &e_wheel.borrow());
+                    let folded = s_scroll_mode.diff_folded_files();
+                    let flat = flatten_folded(&f_wheel, &e_wheel.borrow(), &folded);
                     let len = if *s_scroll_mode.diff_split.get() {
                         pair_split(&f_wheel, &flat).len()
                     } else {
@@ -1114,7 +1151,8 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 // In split mode the left pane is read-only base text; clicks
                 // left of the divider only expand gaps / open file headers.
                 if split_mode && ev.position.x < div_x - 6.0 {
-                    let flat = flatten(&f_down, &e_down.borrow());
+                    let folded = s_open_down.diff_folded_files();
+                    let flat = flatten_folded(&f_down, &e_down.borrow(), &folded);
                     let pairs = pair_split(&f_down, &flat);
                     let row = (ev.position.y / LINE_H) as usize + s_down.get();
                     match pairs.get(row).cloned() {
@@ -1125,15 +1163,30 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                             ev.consume();
                         }
                         Some(SplitRow::Header(path)) => {
-                            let root = s_open_down.ws.borrow().root.clone();
-                            s_open_down.open_file(&root.join(&path));
+                            // Same header zones as unified (fold / stage /
+                            // open) — left-pane clicks land here.
+                            match header_hit_at(ev.position.x) {
+                                HeaderHit::Fold => {
+                                    let folded = s_open_down.diff_folded_files();
+                                    s_open_down.set_diff_file_folded(&path, !folded.contains(&path));
+                                }
+                                HeaderHit::Stage => {
+                                    let staged = f_down.iter().find(|f| f.path == path).map(|f| f.staged.iter().all(|s| *s)).unwrap_or(false);
+                                    s_open_down.git_toggle_file(&path, !staged);
+                                }
+                                HeaderHit::Open => {
+                                    let root = s_open_down.ws.borrow().root.clone();
+                                    s_open_down.open_file(&root.join(&path));
+                                }
+                            }
                             ev.consume();
                         }
                         _ => {}
                     }
                     return;
                 }
-                let flat = flatten(&f_down, &e_down.borrow());
+                let folded = s_open_down.diff_folded_files();
+                let flat = flatten_folded(&f_down, &e_down.borrow(), &folded);
                 // Hunk control buttons live in the gutter gutter zone.
                 let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
                 if ev.position.x - x_shift < gutter_w {
@@ -1168,8 +1221,22 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                         ev.consume();
                     }
                     Some((true, _, _, path)) => {
-                        let root = s_open_down.ws.borrow().root.clone();
-                        s_open_down.open_file(&root.join(&path));
+                        // Zed buffer-header zones (chevron / stage checkbox
+                        // / filename): fold or stage the file, else open it.
+                        match header_hit_at(ev.position.x - x_shift) {
+                            HeaderHit::Fold => {
+                                let folded = s_open_down.diff_folded_files();
+                                s_open_down.set_diff_file_folded(&path, !folded.contains(&path));
+                            }
+                            HeaderHit::Stage => {
+                                let staged = f_down.iter().find(|f| f.path == path).map(|f| f.staged.iter().all(|s| *s)).unwrap_or(false);
+                                s_open_down.git_toggle_file(&path, !staged);
+                            }
+                            HeaderHit::Open => {
+                                let root = s_open_down.ws.borrow().root.clone();
+                                s_open_down.open_file(&root.join(&path));
+                            }
+                        }
                         ev.consume();
                     }
                     None => {
@@ -1256,7 +1323,8 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let split_mode = *s_open_move.diff_split.get();
                 let div_x = s_open_move.diff_pane_w.with(|v| *v) * split_ratio(&s_open_move);
                 let x_shift = if split_mode { div_x + DIV_W } else { 0.0 };
-                let flat = flatten(&f_move, &e_move.borrow());
+                let folded = s_open_move.diff_folded_files();
+                let flat = flatten_folded(&f_move, &e_move.borrow(), &folded);
                 // Split drags index paired screen rows; unified uses flat.
                 let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
                 let local_x = (ev.position.x - x_shift - gutter_w - TEXT_PAD).max(0.0);
@@ -1312,7 +1380,8 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 diff_key(&s_key, &f_key, &e_key, &s_key2, &sel_key, &t_key, o_key.clone(), page_rows, &ev)
             }),
         move |scope: &mut DrawScope| {
-            let flat = flatten(&f_paint, &e_paint.borrow());
+            let folded = sess_paint.diff_folded_files();
+            let flat = flatten_folded(&f_paint, &e_paint.borrow(), &folded);
             let vis = (scope.size.height / LINE_H).ceil() as usize + 1;
             sess_paint.diff_vis_rows.set(vis);
             let split_mode = *sess_paint.diff_split.get();
@@ -1610,8 +1679,9 @@ fn diff_key(
     };
     let split = *session.diff_split.get();
     // Caret position in the painted row space: paired screen rows in split
-    // mode (falls back to first hunk).
-    let flat = flatten(files, &expanded.borrow());
+    // mode (falls back to first hunk). Folded files hide under headers.
+    let folded = session.diff_folded_files();
+    let flat = flatten_folded(files, &expanded.borrow(), &folded);
     let pairs;
     let caret_row = if split {
         pairs = pair_split(files, &flat);
@@ -1731,7 +1801,8 @@ fn diff_key(
                 session.git_discard_hunk(&files[file].path, hi);
                 let fresh = collect(session, target, only.as_ref());
                 if !fresh.is_empty() {
-                    let flat = flatten(&fresh, &expanded.borrow());
+                    let folded = session.diff_folded_files();
+                    let flat = flatten_folded(&fresh, &expanded.borrow(), &folded);
                     let split = *session.diff_split.get();
                     let (row, at) = if split {
                         let pairs = pair_split(&fresh, &flat);
@@ -1756,6 +1827,20 @@ fn diff_key(
                 let root = session.ws.borrow().root.clone();
                 session.open_file(&root.join(&path));
             }
+            true
+        }
+        Some(AppAction::ToggleFileFold) => {
+            // Zed editor::ToggleFold (ctrl-{): fold/unfold the file at the
+            // caret; alt variant would toggle all (Zed alt+click).
+            session.toggle_diff_file_fold();
+            true
+        }
+        Some(AppAction::ToggleAllSearchResults) => {
+            // Zed ctrl-shift-enter in a diff tab (ProjectDiff has no
+            // collapse-all of its own; BufferSearchBar ToggleFoldAll
+            // folds/unfolds all excerpts): fold all files when any is
+            // open, else unfold all.
+            session.toggle_all_diff_files();
             true
         }
         Some(AppAction::SelectAllFindMatches) => {
@@ -2337,6 +2422,116 @@ fn row_slice(flat: &[FlatRow], lo: usize, hi: usize, text_of: fn(&FlatRow) -> St
     parts.join("\n")
 }
 
+/// Zed `render_buffer_header` for one diff file: chevron (fold/unfold),
+/// stage checkbox (GitPanelAddon header control), filename + parent path
+/// (click opens the file), dirty dot (unsaved buffer), DiffStat (+/-),
+/// lock for read-only commit/stash views. Hit zones match `header_hit_at`.
+#[allow(clippy::too_many_arguments)]
+fn paint_file_header(
+    scope: &mut DrawScope,
+    session: &SessionRef,
+    files: &[FileDiff],
+    path: &PathBuf,
+    text_x: f32,
+    y: f32,
+    baseline: f32,
+    w: f32,
+    chrome: &crate::chrome::EditorChrome,
+    th: &repose_core::Theme,
+) {
+    scope.draw_rect(
+        Rect { x: 0.0, y, w, h: LINE_H },
+        th.surface_container_high,
+        Px(0.0),
+    );
+    let folded = session.diff_folded_files().contains(path);
+    // Chevron (Zed FileIcons chevron for folded state).
+    scope.draw_text(
+        if folded { "›".to_string() } else { "⌄".to_string() },
+        Vec2 { x: 6.0, y: y + baseline },
+        chrome.gutter_fg_active,
+        Px(FONT_PX * 0.9),
+    );
+    // Stage checkbox (Zed GitPanel stage-file checkbox): staged state
+    // from the file's hunks; commit/stash views are read-only.
+    let entry = files.iter().find(|f| &f.path == path);
+    let editable = entry.map(|f| f.editable).unwrap_or(true);
+    if editable {
+        let staged = entry.map(|f| f.staged.iter().all(|s| *s) && !f.staged.is_empty()).unwrap_or(false);
+        scope.draw_rect_stroke(
+            Rect { x: 26.0, y: y + 5.0, w: 11.0, h: 11.0 },
+            chrome.gutter_fg,
+            Px(2.0),
+            Px(1.0),
+        );
+        if staged {
+            scope.draw_text(
+                "✓".to_string(),
+                Vec2 { x: 26.5, y: y + baseline - 1.0 },
+                chrome.diff_added,
+                Px(FONT_PX * 0.75),
+            );
+        }
+    } else {
+        scope.draw_text(
+            "·".to_string(),
+            Vec2 { x: 26.0, y: y + baseline },
+            chrome.gutter_fg,
+            Px(FONT_PX * 0.75),
+        );
+    }
+    // Filename + parent (Zed split path style); dirty dot after.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+    let parent = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let label = if parent.is_empty() {
+        name.clone()
+    } else {
+        format!("{name}  {parent}")
+    };
+    let deleted = session.git_entries.borrow().iter().find(|e| &e.path == path).is_some_and(|e| e.status.is_deleted());
+    let dirty = {
+        let ws = session.ws.borrow();
+        let abs = ws.root.join(path);
+        ws.buffers.values().any(|h| h.buffer.path() == Some(abs.as_path()) && h.buffer.dirty())
+    };
+    scope.draw_text(
+        label.clone(),
+        Vec2 { x: text_x, y: y + baseline },
+        if deleted { chrome.diff_deleted } else { th.on_surface },
+        Px(FONT_PX * 0.9),
+    );
+    // Dirty dot (Zed Indicator::dot Accent for dirty buffers).
+    if dirty {
+        let lx = text_x + label.chars().count() as f32 * FONT_PX * 0.55 + 8.0;
+        scope.draw_circle(Vec2 { x: lx, y: y + LINE_H / 2.0 }, 3.0, chrome.caret);
+    }
+    // DiffStat (Zed buffer-header-diff-stat): +added / -removed.
+    if let Some(f) = entry {
+        let (mut added, mut removed) = (0usize, 0usize);
+        for h in &f.hunks {
+            use rext_core::HunkKind;
+            match h.kind {
+                HunkKind::Added => added += h.buffer_rows.len(),
+                HunkKind::Deleted => removed += h.base_rows.len(),
+                HunkKind::Modified => {
+                    added += h.buffer_rows.len();
+                    removed += h.base_rows.len();
+                }
+            }
+        }
+        if added > 0 || removed > 0 {
+            let stat = format!("+{added} -{removed}");
+            scope.draw_text(
+                stat,
+                Vec2 { x: (w - 90.0).max(text_x + 40.0), y: y + baseline },
+                chrome.diff_added,
+                Px(FONT_PX * 0.8),
+            );
+        }
+    }
+    let _ = chrome;
+}
+
 fn paint_unified(
     scope: &mut DrawScope,
     session: &SessionRef,
@@ -2393,17 +2588,7 @@ fn paint_unified(
         let y = i as f32 * LINE_H;
         match row {
             FlatRow::FileHeader(path) => {
-                scope.draw_rect(
-                    Rect { x: 0.0, y, w, h: LINE_H },
-                    th.surface_container_high,
-                    Px(0.0),
-                );
-                scope.draw_text(
-                    path.display().to_string(),
-                    Vec2 { x: text_x, y: y + baseline },
-                    th.on_surface,
-                    Px(FONT_PX * 0.9),
-                );
+                paint_file_header(scope, session, files, path, text_x, y, baseline, w, chrome, &th);
             }
             FlatRow::Gap { hidden, .. } => {
                 scope.draw_text(
@@ -2701,13 +2886,7 @@ fn paint_split(
         let y = i as f32 * LINE_H;
         match row {
             SplitRow::Header(path) => {
-                scope.draw_rect(Rect { x: 0.0, y, w, h: LINE_H }, th.surface_container_high, Px(0.0));
-                scope.draw_text(
-                    path.display().to_string(),
-                    Vec2 { x: l_text_x, y: y + baseline },
-                    th.on_surface,
-                    Px(FONT_PX * 0.9),
-                );
+                paint_file_header(scope, session, files, path, l_text_x, y, baseline, w, chrome, &th);
             }
             SplitRow::Gap { hidden, .. } => {
                 let label = format!("{} unchanged lines — click to expand", hidden.len());
@@ -3185,5 +3364,28 @@ mod tests {
             "commit:abc123"
         );
         assert_eq!(tab_key_for(&DiffTarget::Stash(0), None), "stash:0");
+    }
+
+    #[test]
+    fn header_hit_zones_match_paint() {
+        assert_eq!(header_hit_at(0.0), HeaderHit::Fold);
+        assert_eq!(header_hit_at(21.9), HeaderHit::Fold);
+        assert_eq!(header_hit_at(22.0), HeaderHit::Stage);
+        assert_eq!(header_hit_at(41.9), HeaderHit::Stage);
+        assert_eq!(header_hit_at(42.0), HeaderHit::Open);
+        assert_eq!(header_hit_at(400.0), HeaderHit::Open);
+    }
+
+    #[test]
+    fn folded_files_emit_header_only() {
+        let files = sample_files();
+        let mut folded = HashSet::new();
+        folded.insert(PathBuf::from("f.txt"));
+        let rows = flatten_folded(&files, &HashSet::new(), &folded);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(&rows[0], FlatRow::FileHeader(_)));
+        // Unfolded: header + rows again.
+        let rows = flatten_folded(&files, &HashSet::new(), &HashSet::new());
+        assert!(rows.len() > 1);
     }
 }

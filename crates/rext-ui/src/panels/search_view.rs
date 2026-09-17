@@ -82,11 +82,34 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
     let c_expand = collapsed.clone();
     let h_expand = hits.clone();
     let any_open = hits.iter().any(|h| !collapsed.borrow().contains(&h.path));
+    let s_key_collapse = session.clone();
+    let c_key_collapse = collapsed.clone();
+    let h_key_collapse = hits.clone();
     let query_row = Row(Modifier::new()
         .fill_max_width()
         .padding(Dp(8.0))
         .gap(Dp(8.0))
-        .align_items(AlignItems::CENTER))
+        .align_items(AlignItems::CENTER)
+        // Zed ProjectSearchBar intercepts ctrl-shift-enter before the query
+        // editor swallows it (Zed BufferSearchBar::toggle_fold_all relay):
+        // focused query field must bubble the toggle-all chord up.
+        .on_preview_key_event({
+            let s = s_key_collapse.clone();
+            let h = h_key_collapse.clone();
+            let c = c_key_collapse.clone();
+            move |ev: KeyEvent| {
+                use repose_core::input::{Key, KeyEventType};
+                if ev.event_type != KeyEventType::Down {
+                    return false;
+                }
+                let m = ev.modifiers;
+                if (m.ctrl || m.command) && m.shift && matches!(ev.key, Key::Enter) {
+                    toggle_all_files(&s, &h, &c);
+                    return true;
+                }
+                false
+            }
+        }))
     .child(CompactIconActionWithKey(
         format!("rext:search_expand:{tab_key}"),
         if any_open {
@@ -100,14 +123,7 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
             "Expand All Search Results"
         },
         move || {
-            let mut c = c_expand.borrow_mut();
-            if h_expand.iter().any(|h| !c.contains(&h.path)) {
-                c.extend(h_expand.iter().map(|h| h.path.clone()));
-            } else {
-                c.clear();
-            }
-            drop(c);
-            s_expand.bump();
+            toggle_all_files(&s_expand, &h_expand, &c_expand);
         },
     ))
     .child(
@@ -298,14 +314,14 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
                 let row = (ev.position.y / LINE_H) as usize + s_down_scroll.get();
                 match rows.get(row).cloned() {
                     Some(SRow::File { path, .. }) => {
-                        let mut c = c_down.borrow_mut();
-                        if c.contains(&path) {
-                            c.remove(&path);
+                        // Header click folds/unfolds the file (Zed ToggleFold
+                        // on the buffer header); alt+click opens the file.
+                        if ev.modifiers.alt {
+                            let abs = s_down.ws.borrow().root.join(&path);
+                            s_down.open_file(&abs);
                         } else {
-                            c.insert(path);
+                            toggle_one_file(&s_down, &c_down, &path);
                         }
-                        drop(c);
-                        s_down.bump();
                         ev.consume();
                     }
                     Some(SRow::Hit { global, .. }) => {
@@ -322,6 +338,13 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
                 use repose_core::input::{Key, KeyEventType};
                 if ev.event_type != KeyEventType::Down {
                     return false;
+                }
+                // Zed ProjectSearchBar ctrl-shift-enter (ToggleAllSearchResults)
+                // works with results focused too.
+                if (ev.modifiers.ctrl || ev.modifiers.command) && ev.modifiers.shift && matches!(ev.key, Key::Enter) {
+                    let hits = s_key.run_search();
+                    toggle_all_files(&s_key, &hits, &c_key);
+                    return true;
                 }
                 match ev.key {
                     Key::ArrowDown => {
@@ -514,6 +537,42 @@ fn nav_buttons(
             .size(Sp(11.0))
             .color(th.on_surface_variant),
     ))
+}
+
+/// Zed ProjectSearchView::update_results_visibility: any open result file
+/// → collapse all; all collapsed → expand all. Shared by the expand-all
+/// button, the ctrl-shift-enter chord, the palette command, and per-file
+/// header toggling.
+pub fn toggle_all_files(
+    session: &SessionRef,
+    hits: &[rext_core::SearchHit],
+    collapsed: &Rc<RefCell<HashSet<PathBuf>>>,
+) {
+    let mut c = collapsed.borrow_mut();
+    if hits.iter().any(|h| !c.contains(&h.path)) {
+        c.extend(hits.iter().map(|h| h.path.clone()));
+    } else {
+        c.clear();
+    }
+    drop(c);
+    session.bump();
+}
+
+/// Toggle one result file (Zed per-excerpt ToggleFold on the header).
+fn toggle_one_file(
+    session: &SessionRef,
+    collapsed: &Rc<RefCell<HashSet<PathBuf>>>,
+    path: &PathBuf,
+) {
+    {
+        let mut c = collapsed.borrow_mut();
+        if c.contains(path) {
+            c.remove(path);
+        } else {
+            c.insert(path.clone());
+        }
+    }
+    session.bump();
 }
 
 /// Flat paint row: file header or one match range (with its global index
