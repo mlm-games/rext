@@ -943,6 +943,7 @@ mod tests {
         run_git(&dir, &["init"]).unwrap();
         run_git(&dir, &["config", "user.email", "t@t"]).unwrap();
         run_git(&dir, &["config", "user.name", "t"]).unwrap();
+        run_git(&dir, &["config", "core.autocrlf", "false"]).unwrap();
         dir
     }
 
