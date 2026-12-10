@@ -46,8 +46,9 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
         });
     let scroll: Rc<Cell<usize>> =
         remember_with_key(format!("rext:search_scroll:{tab_key}"), || Cell::new(0));
-    let metrics: Rc<RefCell<LineMetricsCache>> =
-        remember_with_key("rext:search_metrics", || RefCell::new(LineMetricsCache::default()));
+    let metrics: Rc<RefCell<LineMetricsCache>> = remember_with_key("rext:search_metrics", || {
+        RefCell::new(LineMetricsCache::default())
+    });
 
     let hits = session.run_search();
     let total: usize = hits.iter().map(|h| h.ranges.len()).sum();
@@ -153,13 +154,35 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
                 },
             )),
         )
-        .child(search_chip(session.clone(), "Aa", *session.search_case.get(), query_error))
-        .child(search_chip(session.clone(), "W", *session.search_word.get(), query_error))
-        .child(search_chip(session.clone(), ".*", *session.search_regex.get(), query_error)),
+        .child(search_chip(
+            session.clone(),
+            "Aa",
+            *session.search_case.get(),
+            query_error,
+        ))
+        .child(search_chip(
+            session.clone(),
+            "W",
+            *session.search_word.get(),
+            query_error,
+        ))
+        .child(search_chip(
+            session.clone(),
+            ".*",
+            *session.search_regex.get(),
+            query_error,
+        )),
     )
     .child(filter_toggle(session.clone()))
     .child(replace_toggle(session.clone()))
-    .child(nav_buttons(session.clone(), collapsed.clone(), scroll.clone(), active.clone(), active_idx, total));
+    .child(nav_buttons(
+        session.clone(),
+        collapsed.clone(),
+        scroll.clone(),
+        active.clone(),
+        active_idx,
+        total,
+    ));
 
     // Zed replace line (toggle): field + replace-next + replace-all.
     let replace_row: View = if *session.search_replace_open.get() {
@@ -341,7 +364,10 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
                 }
                 // Zed ProjectSearchBar ctrl-shift-enter (ToggleAllSearchResults)
                 // works with results focused too.
-                if (ev.modifiers.ctrl || ev.modifiers.command) && ev.modifiers.shift && matches!(ev.key, Key::Enter) {
+                if (ev.modifiers.ctrl || ev.modifiers.command)
+                    && ev.modifiers.shift
+                    && matches!(ev.key, Key::Enter)
+                {
                     let hits = s_key.run_search();
                     toggle_all_files(&s_key, &hits, &c_key);
                     return true;
@@ -382,8 +408,12 @@ pub fn SearchTabPanel(session: SessionRef, query: String) -> View {
         },
     );
 
-    Column(Modifier::new().fill_max_size().background(th.surface_container_low))
-        .child((query_row, replace_row, filter_row, body))
+    Column(
+        Modifier::new()
+            .fill_max_size()
+            .background(th.surface_container_low),
+    )
+    .child((query_row, replace_row, filter_row, body))
 }
 
 fn regex_error(session: &SessionRef) -> bool {
@@ -412,7 +442,11 @@ fn search_chip(session: SessionRef, label: &'static str, on: bool, error: bool) 
         } else {
             Color::TRANSPARENT
         })
-        .border(Dp(1.0), if error { th.error } else { th.outline_variant }, Dp(4.0))
+        .border(
+            Dp(1.0),
+            if error { th.error } else { th.outline_variant },
+            Dp(4.0),
+        )
         .on_click(move || {
             match kind.as_str() {
                 "Aa" => s.search_case.update(|v| *v = !*v),
@@ -421,17 +455,13 @@ fn search_chip(session: SessionRef, label: &'static str, on: bool, error: bool) 
             }
             s.bump();
         }))
-    .child(
-        Text(label.to_string())
-            .size(Sp(11.0))
-            .color(if error {
-                th.error
-            } else if on {
-                th.on_surface
-            } else {
-                th.on_surface_variant
-            }),
-    )
+    .child(Text(label.to_string()).size(Sp(11.0)).color(if error {
+        th.error
+    } else if on {
+        th.on_surface
+    } else {
+        th.on_surface_variant
+    }))
 }
 
 /// Zed filter toggle (selected state when the row is open).
@@ -533,9 +563,7 @@ fn nav_buttons(
                 step_from(&s_next, &hits, &c, &a_next, &sc_next, 1);
             },
         ),
-        Text(count)
-            .size(Sp(11.0))
-            .color(th.on_surface_variant),
+        Text(count).size(Sp(11.0)).color(th.on_surface_variant),
     ))
 }
 
@@ -579,8 +607,15 @@ fn toggle_one_file(
 /// so the active highlight survives collapsing/filtering).
 #[derive(Clone)]
 enum SRow {
-    File { path: PathBuf, matches: usize },
-    Hit { hit: rext_core::SearchHit, range_idx: usize, global: usize },
+    File {
+        path: PathBuf,
+        matches: usize,
+    },
+    Hit {
+        hit: rext_core::SearchHit,
+        range_idx: usize,
+        global: usize,
+    },
 }
 
 /// Headers always emit; collapsed files hide their hits (Zed folds).
@@ -623,7 +658,10 @@ fn open_match(session: &SessionRef, hits: &[rext_core::SearchHit], idx: usize) {
                 let col = byte_col(&h.preview, r.start);
                 let abs = session.ws.borrow().root.join(&h.path);
                 if session.ws.borrow_mut().open_path(&abs).is_ok() {
-                    session.jump_to_active(rext_core::Point { row: h.row, column: col });
+                    session.jump_to_active(rext_core::Point {
+                        row: h.row,
+                        column: col,
+                    });
                 }
                 return;
             }
@@ -750,13 +788,18 @@ fn replace_at(session: &SessionRef, idx: Option<usize>) {
             .filter(|&&c| (c & 0xC0) != 0x80)
             .count()
     };
-    let line_start = buf.buffer.offset_of(rext_core::Point { row: h.row, column: 0 });
+    let line_start = buf.buffer.offset_of(rext_core::Point {
+        row: h.row,
+        column: 0,
+    });
     let (s, e) = (line_start + to_col(r.start), line_start + to_col(r.end));
     let caret = buf.head();
     buf.history.begin("replace", caret);
     let old = buf.buffer.slice_chars(s, e);
-    buf.history.apply(&mut buf.buffer, Edit::Delete { at: s, text: old });
-    buf.history.apply(&mut buf.buffer, Edit::Insert { at: s, text: rep });
+    buf.history
+        .apply(&mut buf.buffer, Edit::Delete { at: s, text: old });
+    buf.history
+        .apply(&mut buf.buffer, Edit::Insert { at: s, text: rep });
     buf.history.commit(caret);
     drop(ws);
     session.refresh_diffs();
@@ -796,25 +839,54 @@ fn paint_results(
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| path.display().to_string());
                 scope.draw_rect(
-                    Rect { x: 0.0, y, w, h: LINE_H },
+                    Rect {
+                        x: 0.0,
+                        y,
+                        w,
+                        h: LINE_H,
+                    },
                     th.surface_container_high,
                     Px(0.0),
                 );
                 scope.draw_text(
-                    format!("{}  ({} match{})", rel, matches, if *matches == 1 { "" } else { "es" }),
-                    Vec2 { x: text_x, y: y + baseline },
+                    format!(
+                        "{}  ({} match{})",
+                        rel,
+                        matches,
+                        if *matches == 1 { "" } else { "es" }
+                    ),
+                    Vec2 {
+                        x: text_x,
+                        y: y + baseline,
+                    },
                     th.on_surface,
                     Px(FONT_PX * 0.9),
                 );
             }
-            SRow::Hit { hit, range_idx, global } => {
+            SRow::Hit {
+                hit,
+                range_idx,
+                global,
+            } => {
                 let is_active = active == Some(*global);
                 if is_active {
-                    scope.draw_rect(Rect { x: 0.0, y, w, h: LINE_H }, chrome.current_line, Px(0.0));
+                    scope.draw_rect(
+                        Rect {
+                            x: 0.0,
+                            y,
+                            w,
+                            h: LINE_H,
+                        },
+                        chrome.current_line,
+                        Px(0.0),
+                    );
                 }
                 scope.draw_text(
                     format!("{}", hit.row + 1),
-                    Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline },
+                    Vec2 {
+                        x: gutter_w - GUTTER_PAD - 20.0,
+                        y: y + baseline,
+                    },
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
@@ -845,7 +917,10 @@ fn paint_results(
                 }
                 scope.draw_text_with_family(
                     hit.preview.clone(),
-                    Vec2 { x: text_x, y: y + baseline },
+                    Vec2 {
+                        x: text_x,
+                        y: y + baseline,
+                    },
                     chrome.text,
                     Px(FONT_PX),
                     CODE_FAMILY,
@@ -884,9 +959,30 @@ mod tests {
         // file + 2 hits + file + 1 hit = 5 rows
         assert_eq!(rows.len(), 5);
         assert!(matches!(&rows[0], SRow::File { matches: 2, .. }));
-        assert!(matches!(&rows[1], SRow::Hit { global: 0, range_idx: 0, .. }));
-        assert!(matches!(&rows[2], SRow::Hit { global: 1, range_idx: 1, .. }));
-        assert!(matches!(&rows[4], SRow::Hit { global: 2, range_idx: 0, .. }));
+        assert!(matches!(
+            &rows[1],
+            SRow::Hit {
+                global: 0,
+                range_idx: 0,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &rows[2],
+            SRow::Hit {
+                global: 1,
+                range_idx: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &rows[4],
+            SRow::Hit {
+                global: 2,
+                range_idx: 0,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -25,10 +25,10 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use rext_core::{Cmd, Point};
 use repose_canvas::{Canvas, DrawScope};
 use repose_core::prelude::*;
 use repose_ui::*;
+use rext_core::{Cmd, Point};
 
 use crate::chrome::{layout::*, zed_chrome};
 use crate::keymap::{self, AppAction};
@@ -44,7 +44,10 @@ pub fn tab_key_for(target: &DiffTarget, only: Option<&PathBuf>) -> String {
         DiffTarget::Uncommitted => "uncommitted".to_string(),
         DiffTarget::Staged => "staged".to_string(),
         DiffTarget::Unstaged => "unstaged".to_string(),
-        DiffTarget::Solo => format!("solo:{}", only.map(|p| p.display().to_string()).unwrap_or_default()),
+        DiffTarget::Solo => format!(
+            "solo:{}",
+            only.map(|p| p.display().to_string()).unwrap_or_default()
+        ),
         DiffTarget::Commit(sha) => format!("commit:{sha}"),
         DiffTarget::Stash(i) => format!("stash:{i}"),
     }
@@ -54,10 +57,23 @@ const CTX: usize = 3;
 
 #[derive(Clone)]
 enum DiffRow {
-    Same { text: String, work_row: usize, base_row: usize },
-    Del { text: String, hunk: usize, base_row: usize },
-    Add { text: String, work_row: usize },
-    Gap { hidden: Vec<(String, usize, usize)> },
+    Same {
+        text: String,
+        work_row: usize,
+        base_row: usize,
+    },
+    Del {
+        text: String,
+        hunk: usize,
+        base_row: usize,
+    },
+    Add {
+        text: String,
+        work_row: usize,
+    },
+    Gap {
+        hidden: Vec<(String, usize, usize)>,
+    },
 }
 
 pub struct FileDiff {
@@ -118,7 +134,12 @@ fn diff_source(
     target: &DiffTarget,
     root: &std::path::Path,
     rel: &PathBuf,
-) -> Option<(Vec<rext_core::DiffHunk>, Vec<bool>, Vec<String>, Vec<String>)> {
+) -> Option<(
+    Vec<rext_core::DiffHunk>,
+    Vec<bool>,
+    Vec<String>,
+    Vec<String>,
+)> {
     use rext_core::Buffer;
     match target {
         DiffTarget::Uncommitted | DiffTarget::Solo => {
@@ -166,9 +187,12 @@ fn diff_source(
             let buf = Buffer::from_str(&new);
             let hunks = rext_core::compute_diff(&old, &buf);
             let (hunks, n) = split_hunks(hunks);
-            Some((hunks, vec![false; n],
+            Some((
+                hunks,
+                vec![false; n],
                 old.lines().map(|s| s.to_string()).collect(),
-                new.lines().map(|s| s.to_string()).collect()))
+                new.lines().map(|s| s.to_string()).collect(),
+            ))
         }
         DiffTarget::Stash(index) => {
             let files = rext_core::git::stash_files(root, *index);
@@ -178,9 +202,12 @@ fn diff_source(
             let buf = Buffer::from_str(&new);
             let hunks = rext_core::compute_diff(&old, &buf);
             let (hunks, n) = split_hunks(hunks);
-            Some((hunks, vec![false; n],
+            Some((
+                hunks,
+                vec![false; n],
                 old.lines().map(|s| s.to_string()).collect(),
-                new.lines().map(|s| s.to_string()).collect()))
+                new.lines().map(|s| s.to_string()).collect(),
+            ))
         }
     }
 }
@@ -195,7 +222,14 @@ fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDi
     let (hunks, staged, base, work) = match diff_source(session, target, &root, rel) {
         Some(v) => v,
         None => {
-            return FileDiff { path: rel.clone(), rows: Vec::new(), hunks: Vec::new(), staged: Vec::new(), editable: true, origin: None };
+            return FileDiff {
+                path: rel.clone(),
+                rows: Vec::new(),
+                hunks: Vec::new(),
+                staged: Vec::new(),
+                editable: true,
+                origin: None,
+            };
         }
     };
     let mut rows: Vec<DiffRow> = Vec::new();
@@ -216,7 +250,11 @@ fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDi
             .collect();
         if same_list.len() > 2 * CTX {
             for (t, r, b) in same_list.iter().take(CTX) {
-                rows.push(DiffRow::Same { text: t.clone(), work_row: *r, base_row: *b });
+                rows.push(DiffRow::Same {
+                    text: t.clone(),
+                    work_row: *r,
+                    base_row: *b,
+                });
             }
             rows.push(DiffRow::Gap {
                 hidden: same_list
@@ -227,23 +265,38 @@ fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDi
                     .collect(),
             });
             for (t, r, b) in same_list.iter().skip(same_list.len().saturating_sub(CTX)) {
-                rows.push(DiffRow::Same { text: t.clone(), work_row: *r, base_row: *b });
+                rows.push(DiffRow::Same {
+                    text: t.clone(),
+                    work_row: *r,
+                    base_row: *b,
+                });
             }
         } else {
             for (t, r, b) in same_list {
-                rows.push(DiffRow::Same { text: t, work_row: r, base_row: b });
+                rows.push(DiffRow::Same {
+                    text: t,
+                    work_row: r,
+                    base_row: b,
+                });
             }
         }
         work_cur = hunk.buffer_rows.end;
         base_cur = hunk.base_rows.end;
         for r in hunk.base_rows.clone() {
             if let Some(l) = base.get(r) {
-                rows.push(DiffRow::Del { text: l.clone(), hunk: hi, base_row: r });
+                rows.push(DiffRow::Del {
+                    text: l.clone(),
+                    hunk: hi,
+                    base_row: r,
+                });
             }
         }
         for r in hunk.buffer_rows.clone() {
             if let Some(l) = work.get(r) {
-                rows.push(DiffRow::Add { text: l.clone(), work_row: r });
+                rows.push(DiffRow::Add {
+                    text: l.clone(),
+                    work_row: r,
+                });
             }
         }
     }
@@ -256,12 +309,22 @@ fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDi
         .collect();
     if tail.len() > CTX {
         for (t, r, b) in tail.iter().take(CTX) {
-            rows.push(DiffRow::Same { text: t.clone(), work_row: *r, base_row: *b });
+            rows.push(DiffRow::Same {
+                text: t.clone(),
+                work_row: *r,
+                base_row: *b,
+            });
         }
-        rows.push(DiffRow::Gap { hidden: tail.iter().skip(CTX).cloned().collect() });
+        rows.push(DiffRow::Gap {
+            hidden: tail.iter().skip(CTX).cloned().collect(),
+        });
     } else {
         for (t, r, b) in tail {
-            rows.push(DiffRow::Same { text: t, work_row: r, base_row: b });
+            rows.push(DiffRow::Same {
+                text: t,
+                work_row: r,
+                base_row: b,
+            });
         }
     }
     // Fold the leading head: keep only trailing CTX context lines.
@@ -278,7 +341,11 @@ fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDi
         let hidden: Vec<(String, usize, usize)> = rows
             .drain(..)
             .filter_map(|r| match r {
-                DiffRow::Same { text, work_row, base_row } => Some((text, work_row, base_row)),
+                DiffRow::Same {
+                    text,
+                    work_row,
+                    base_row,
+                } => Some((text, work_row, base_row)),
                 _ => None,
             })
             .collect();
@@ -289,7 +356,14 @@ fn file_diff(session: &SessionRef, target: &DiffTarget, rel: &PathBuf) -> FileDi
         folded.extend(rest);
         rows = folded;
     }
-    FileDiff { path: rel.clone(), rows, hunks, staged, editable: true, origin: None }
+    FileDiff {
+        path: rel.clone(),
+        rows,
+        hunks,
+        staged,
+        editable: true,
+        origin: None,
+    }
 }
 
 /// Attach target-derived flags (editability + origin label).
@@ -321,7 +395,9 @@ pub fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>
                     DiffTarget::Unstaged => e.staging.has_unstaged(),
                     // Zed DiffBase::Head: every changed entry (staged
                     // included) — `git stage .` must not empty the tab.
-                    _ => e.staging.has_staged() || e.staging.has_unstaged() || e.status.is_created(),
+                    _ => {
+                        e.staging.has_staged() || e.staging.has_unstaged() || e.status.is_created()
+                    }
                 };
                 if has && only.is_none_or(|o| o == &e.path) {
                     rels.push(e.path.clone());
@@ -351,7 +427,11 @@ pub fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>
     let mut files: Vec<FileDiff> = Vec::new();
     for rel in rels {
         let fd = with_target(file_diff(session, target, &rel), target);
-        if fd.rows.iter().any(|r| matches!(r, DiffRow::Del { .. } | DiffRow::Add { .. })) {
+        if fd
+            .rows
+            .iter()
+            .any(|r| matches!(r, DiffRow::Del { .. } | DiffRow::Add { .. }))
+        {
             files.push(fd);
         }
     }
@@ -362,10 +442,28 @@ pub fn collect(session: &SessionRef, target: &DiffTarget, only: Option<&PathBuf>
 #[derive(Clone)]
 pub enum FlatRow {
     FileHeader(PathBuf),
-    Same { text: String, file: usize, work_row: usize, base_row: usize },
-    Del { text: String, file: usize, hunk: usize, base_row: usize },
-    Add { text: String, file: usize, work_row: usize },
-    Gap { file: usize, gap: usize, hidden: Vec<(String, usize, usize)> },
+    Same {
+        text: String,
+        file: usize,
+        work_row: usize,
+        base_row: usize,
+    },
+    Del {
+        text: String,
+        file: usize,
+        hunk: usize,
+        base_row: usize,
+    },
+    Add {
+        text: String,
+        file: usize,
+        work_row: usize,
+    },
+    Gap {
+        file: usize,
+        gap: usize,
+        hidden: Vec<(String, usize, usize)>,
+    },
 }
 
 pub fn flatten(files: &[FileDiff], expanded: &HashSet<(PathBuf, usize)>) -> Vec<FlatRow> {
@@ -391,22 +489,47 @@ pub fn flatten_folded(
                 DiffRow::Gap { hidden } => {
                     if expanded.contains(&(f.path.clone(), gap_idx)) {
                         for (t, wr, br) in hidden {
-                            out.push(FlatRow::Same { text: t.clone(), file: fi, work_row: *wr, base_row: *br });
+                            out.push(FlatRow::Same {
+                                text: t.clone(),
+                                file: fi,
+                                work_row: *wr,
+                                base_row: *br,
+                            });
                         }
                     } else {
-                        out.push(FlatRow::Gap { file: fi, gap: gap_idx, hidden: hidden.clone() });
+                        out.push(FlatRow::Gap {
+                            file: fi,
+                            gap: gap_idx,
+                            hidden: hidden.clone(),
+                        });
                     }
                     gap_idx += 1;
                 }
-                DiffRow::Same { text, work_row, base_row } => {
-                    out.push(FlatRow::Same { text: text.clone(), file: fi, work_row: *work_row, base_row: *base_row })
-                }
-                DiffRow::Del { text, hunk, base_row } => {
-                    out.push(FlatRow::Del { text: text.clone(), file: fi, hunk: *hunk, base_row: *base_row })
-                }
-                DiffRow::Add { text, work_row } => {
-                    out.push(FlatRow::Add { text: text.clone(), file: fi, work_row: *work_row })
-                }
+                DiffRow::Same {
+                    text,
+                    work_row,
+                    base_row,
+                } => out.push(FlatRow::Same {
+                    text: text.clone(),
+                    file: fi,
+                    work_row: *work_row,
+                    base_row: *base_row,
+                }),
+                DiffRow::Del {
+                    text,
+                    hunk,
+                    base_row,
+                } => out.push(FlatRow::Del {
+                    text: text.clone(),
+                    file: fi,
+                    hunk: *hunk,
+                    base_row: *base_row,
+                }),
+                DiffRow::Add { text, work_row } => out.push(FlatRow::Add {
+                    text: text.clone(),
+                    file: fi,
+                    work_row: *work_row,
+                }),
             }
         }
     }
@@ -419,9 +542,21 @@ pub fn flatten_folded(
 #[derive(Clone)]
 pub enum SplitRow {
     Header(PathBuf),
-    Gap { file: usize, gap: usize, hidden: Vec<(String, usize, usize)> },
-    Same { text: String, file: usize, work_row: usize, base_row: usize },
-    Change { del: Option<DelSide>, add: Option<AddSide> },
+    Gap {
+        file: usize,
+        gap: usize,
+        hidden: Vec<(String, usize, usize)>,
+    },
+    Same {
+        text: String,
+        file: usize,
+        work_row: usize,
+        base_row: usize,
+    },
+    Change {
+        del: Option<DelSide>,
+        add: Option<AddSide>,
+    },
 }
 
 #[derive(Clone)]
@@ -455,7 +590,10 @@ pub fn pair_split(files: &[FileDiff], flat: &[FlatRow]) -> Vec<SplitRow> {
     let mut pending: Vec<((usize, usize), DelSide)> = Vec::new();
     let flush = |out: &mut Vec<SplitRow>, pending: &mut Vec<((usize, usize), DelSide)>| {
         for (_, d) in pending.drain(..) {
-            out.push(SplitRow::Change { del: Some(d), add: None });
+            out.push(SplitRow::Change {
+                del: Some(d),
+                add: None,
+            });
         }
     };
     for r in flat {
@@ -466,9 +604,18 @@ pub fn pair_split(files: &[FileDiff], flat: &[FlatRow]) -> Vec<SplitRow> {
             }
             FlatRow::Gap { file, gap, hidden } => {
                 flush(&mut out, &mut pending);
-                out.push(SplitRow::Gap { file: *file, gap: *gap, hidden: hidden.clone() });
+                out.push(SplitRow::Gap {
+                    file: *file,
+                    gap: *gap,
+                    hidden: hidden.clone(),
+                });
             }
-            FlatRow::Same { text, file, work_row, base_row } => {
+            FlatRow::Same {
+                text,
+                file,
+                work_row,
+                base_row,
+            } => {
                 flush(&mut out, &mut pending);
                 out.push(SplitRow::Same {
                     text: text.clone(),
@@ -477,21 +624,37 @@ pub fn pair_split(files: &[FileDiff], flat: &[FlatRow]) -> Vec<SplitRow> {
                     base_row: *base_row,
                 });
             }
-            FlatRow::Del { text, file, hunk, base_row } => {
-                pending.push(((*file, *hunk), DelSide {
-                    text: text.clone(),
-                    file: *file,
-                    hunk: *hunk,
-                    base_row: *base_row,
-                }));
+            FlatRow::Del {
+                text,
+                file,
+                hunk,
+                base_row,
+            } => {
+                pending.push((
+                    (*file, *hunk),
+                    DelSide {
+                        text: text.clone(),
+                        file: *file,
+                        hunk: *hunk,
+                        base_row: *base_row,
+                    },
+                ));
             }
-            FlatRow::Add { text, file, work_row } => {
+            FlatRow::Add {
+                text,
+                file,
+                work_row,
+            } => {
                 let key = hunk_of_add(files, *file, *work_row).map(|hi| (*file, hi));
                 let pos = key.and_then(|k| pending.iter().position(|(pk, _)| *pk == k));
                 let del = pos.map(|i| pending.remove(i).1);
                 out.push(SplitRow::Change {
                     del,
-                    add: Some(AddSide { text: text.clone(), file: *file, work_row: *work_row }),
+                    add: Some(AddSide {
+                        text: text.clone(),
+                        file: *file,
+                        work_row: *work_row,
+                    }),
                 });
             }
         }
@@ -567,8 +730,14 @@ fn split_range_to_buffer(pairs: &[SplitRow], lo: usize, hi: usize) -> Option<(Po
             (w, if nr == r0 { c0.min(len) } else { len })
         }
     };
-    let s = Point { row: sr, column: sc };
-    let e = Point { row: er, column: ec };
+    let s = Point {
+        row: sr,
+        column: sc,
+    };
+    let e = Point {
+        row: er,
+        column: ec,
+    };
     Some(if (sr, sc) <= (er, ec) { (s, e) } else { (e, s) })
 }
 
@@ -592,11 +761,17 @@ fn split_slice(pairs: &[SplitRow], lo: usize, hi: usize) -> String {
 }
 
 /// Pair row of the diff caret (work-side only; del-only rows carry no caret).
-pub fn caret_pair_row(session: &SessionRef, files: &[FileDiff], pairs: &[SplitRow]) -> Option<usize> {
+pub fn caret_pair_row(
+    session: &SessionRef,
+    files: &[FileDiff],
+    pairs: &[SplitRow],
+) -> Option<usize> {
     let (path, work_row, _) = session.diff_caret()?;
     let fi = files.iter().position(|f| f.path == path)?;
     pairs.iter().position(|r| match r {
-        SplitRow::Same { file, work_row: w, .. } => *file == fi && *w == work_row,
+        SplitRow::Same {
+            file, work_row: w, ..
+        } => *file == fi && *w == work_row,
         SplitRow::Change { add: Some(a), .. } => a.file == fi && a.work_row == work_row,
         _ => false,
     })
@@ -623,23 +798,56 @@ pub fn diff_find_matches(
         let pairs = pair_split(files, flat);
         for (i, r) in pairs.iter().enumerate() {
             match r {
-                SplitRow::Same { text, file, work_row, .. } => {
+                SplitRow::Same {
+                    text,
+                    file,
+                    work_row,
+                    ..
+                } => {
                     for m in query.find_in_line(text) {
-                        out.push((i, 0, byte_to_col(text, m.start), byte_to_col(text, m.end), *file, Some(*work_row)));
+                        out.push((
+                            i,
+                            0,
+                            byte_to_col(text, m.start),
+                            byte_to_col(text, m.end),
+                            *file,
+                            Some(*work_row),
+                        ));
                     }
                     for m in query.find_in_line(text) {
-                        out.push((i, 1, byte_to_col(text, m.start), byte_to_col(text, m.end), *file, Some(*work_row)));
+                        out.push((
+                            i,
+                            1,
+                            byte_to_col(text, m.start),
+                            byte_to_col(text, m.end),
+                            *file,
+                            Some(*work_row),
+                        ));
                     }
                 }
                 SplitRow::Change { del, add } => {
                     if let Some(d) = del {
                         for m in query.find_in_line(&d.text) {
-                            out.push((i, 0, byte_to_col(&d.text, m.start), byte_to_col(&d.text, m.end), d.file, None));
+                            out.push((
+                                i,
+                                0,
+                                byte_to_col(&d.text, m.start),
+                                byte_to_col(&d.text, m.end),
+                                d.file,
+                                None,
+                            ));
                         }
                     }
                     if let Some(a) = add {
                         for m in query.find_in_line(&a.text) {
-                            out.push((i, 1, byte_to_col(&a.text, m.start), byte_to_col(&a.text, m.end), a.file, Some(a.work_row)));
+                            out.push((
+                                i,
+                                1,
+                                byte_to_col(&a.text, m.start),
+                                byte_to_col(&a.text, m.end),
+                                a.file,
+                                Some(a.work_row),
+                            ));
                         }
                     }
                 }
@@ -649,13 +857,30 @@ pub fn diff_find_matches(
     } else {
         for (i, r) in flat.iter().enumerate() {
             let (text, file, work) = match r {
-                FlatRow::Same { text, file, work_row, .. } => (text.clone(), *file, Some(*work_row)),
-                FlatRow::Add { text, file, work_row, .. } => (text.clone(), *file, Some(*work_row)),
+                FlatRow::Same {
+                    text,
+                    file,
+                    work_row,
+                    ..
+                } => (text.clone(), *file, Some(*work_row)),
+                FlatRow::Add {
+                    text,
+                    file,
+                    work_row,
+                    ..
+                } => (text.clone(), *file, Some(*work_row)),
                 FlatRow::Del { text, file, .. } => (text.clone(), *file, None),
                 _ => continue,
             };
             for m in query.find_in_line(&text) {
-                out.push((i, 0, byte_to_col(&text, m.start), byte_to_col(&text, m.end), file, work));
+                out.push((
+                    i,
+                    0,
+                    byte_to_col(&text, m.start),
+                    byte_to_col(&text, m.end),
+                    file,
+                    work,
+                ));
             }
         }
     }
@@ -745,23 +970,39 @@ pub fn select_all_diff_find(
         for (file, ranges) in per_file.iter() {
             let path = files[*file].path.clone();
             let abs = root.join(&path);
-            let id = ws.buffers.iter().find_map(|(id, h)| {
-                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
-            }).or_else(|| {
-                rext_core::Buffer::open(&abs).ok().map(|b| {
-                    let id = b.id;
-                    ws.buffers.insert(id, rext_core::BufferHandle::new(b));
-                    id
+            let id = ws
+                .buffers
+                .iter()
+                .find_map(|(id, h)| {
+                    if h.buffer.path() == Some(abs.as_path()) {
+                        Some(*id)
+                    } else {
+                        None
+                    }
                 })
-            });
+                .or_else(|| {
+                    rext_core::Buffer::open(&abs).ok().map(|b| {
+                        let id = b.id;
+                        ws.buffers.insert(id, rext_core::BufferHandle::new(b));
+                        id
+                    })
+                });
             let Some(id) = id else { continue };
-            let Some(h) = ws.buffers.get_mut(&id) else { continue };
+            let Some(h) = ws.buffers.get_mut(&id) else {
+                continue;
+            };
             let mut sels = Vec::new();
             for (row, sc, ec) in ranges {
                 let prow = (*row).min(h.buffer.len_lines().saturating_sub(1));
                 let llen = h.buffer.line_len(prow);
-                let s = Point { row: prow, column: (*sc).min(llen) };
-                let e = Point { row: prow, column: (*ec).min(llen) };
+                let s = Point {
+                    row: prow,
+                    column: (*sc).min(llen),
+                };
+                let e = Point {
+                    row: prow,
+                    column: (*ec).min(llen),
+                };
                 let s = rext_core::clamp_point_pub(&h.buffer, s);
                 let e = rext_core::clamp_point_pub(&h.buffer, e);
                 let mut sel = Selection::caret(s);
@@ -790,18 +1031,29 @@ pub fn select_all_diff_find(
 
 /// Open (silently) or resolve the buffer id for a diff file path,
 /// without disturbing the active tab.
-fn diff_buffer_id(session: &SessionRef, root: &std::path::Path, path: &PathBuf) -> Option<rext_core::BufferId> {
+fn diff_buffer_id(
+    session: &SessionRef,
+    root: &std::path::Path,
+    path: &PathBuf,
+) -> Option<rext_core::BufferId> {
     let abs = root.join(path);
     let mut ws = session.ws.borrow_mut();
-    ws.buffers.iter().find_map(|(id, h)| {
-        if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
-    }).or_else(|| {
-        rext_core::Buffer::open(&abs).ok().map(|b| {
-            let id = b.id;
-            ws.buffers.insert(id, rext_core::BufferHandle::new(b));
-            id
+    ws.buffers
+        .iter()
+        .find_map(|(id, h)| {
+            if h.buffer.path() == Some(abs.as_path()) {
+                Some(*id)
+            } else {
+                None
+            }
         })
-    })
+        .or_else(|| {
+            rext_core::Buffer::open(&abs).ok().map(|b| {
+                let id = b.id;
+                ws.buffers.insert(id, rext_core::BufferHandle::new(b));
+                id
+            })
+        })
 }
 
 /// Zed search::ReplaceNext inside the diff: replace the active work-side
@@ -863,14 +1115,19 @@ pub fn replace_diff_find(
         let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
             return;
         };
-        let line_start = h.buffer.offset_of(Point { row: prow, column: 0 });
+        let line_start = h.buffer.offset_of(Point {
+            row: prow,
+            column: 0,
+        });
         let llen = h.buffer.line_len(prow);
         let (s, e) = (line_start + sc.min(llen), line_start + ec.min(llen));
         let caret = h.head();
         h.history.begin("replace", caret);
         let old = h.buffer.slice_chars(s, e);
-        h.history.apply(&mut h.buffer, Edit::Delete { at: s, text: old });
-        h.history.apply(&mut h.buffer, Edit::Insert { at: s, text: rep });
+        h.history
+            .apply(&mut h.buffer, Edit::Delete { at: s, text: old });
+        h.history
+            .apply(&mut h.buffer, Edit::Insert { at: s, text: rep });
         h.history.commit(caret);
     }
     // Advance past the replaced match (it rarely re-matches); the next
@@ -883,7 +1140,12 @@ pub fn replace_diff_find(
 
 /// Zed search::ReplaceAll inside the diff: replace every work-side match,
 /// grouped per file with one undoable transaction each.
-pub fn replace_all_diff_find(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow], split: bool) {
+pub fn replace_all_diff_find(
+    session: &SessionRef,
+    files: &[FileDiff],
+    flat: &[FlatRow],
+    split: bool,
+) {
     use rext_core::Edit;
     let matches = diff_find_matches(session, files, flat, split);
     if matches.is_empty() {
@@ -933,9 +1195,16 @@ pub fn replace_all_diff_find(session: &SessionRef, files: &[FileDiff], flat: &[F
             let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
                 continue;
             };
-            let line_start = h.buffer.offset_of(Point { row: prow, column: 0 });
+            let line_start = h.buffer.offset_of(Point {
+                row: prow,
+                column: 0,
+            });
             let llen = h.buffer.line_len(prow);
-            edits.push((line_start + (*sc).min(llen), line_start + (*ec).min(llen), rep));
+            edits.push((
+                line_start + (*sc).min(llen),
+                line_start + (*ec).min(llen),
+                rep,
+            ));
         }
         if edits.is_empty() {
             continue;
@@ -945,8 +1214,15 @@ pub fn replace_all_diff_find(session: &SessionRef, files: &[FileDiff], flat: &[F
         h.history.begin("replace", caret);
         for (s, e, rep) in &edits {
             let old = h.buffer.slice_chars(*s, *e);
-            h.history.apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
-            h.history.apply(&mut h.buffer, Edit::Insert { at: *s, text: rep.clone() });
+            h.history
+                .apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
+            h.history.apply(
+                &mut h.buffer,
+                Edit::Insert {
+                    at: *s,
+                    text: rep.clone(),
+                },
+            );
         }
         h.history.commit(caret);
         count += edits.len();
@@ -961,23 +1237,30 @@ pub fn replace_all_diff_find(session: &SessionRef, files: &[FileDiff], flat: &[F
 pub fn hunk_at_pair(files: &[FileDiff], pairs: &[SplitRow], row: usize) -> Option<(usize, usize)> {
     match pairs.get(row)? {
         SplitRow::Change { del: Some(d), .. } => Some((d.file, d.hunk)),
-        SplitRow::Change { del: None, add: Some(a) } => {
-            files
-                .get(a.file)?
-                .hunks
-                .iter()
-                .position(|h| h.buffer_rows.contains(&a.work_row))
-                .map(|hi| (a.file, hi))
-        }
-        SplitRow::Change { del: None, add: None } => None,
-        SplitRow::Same { file, work_row, .. } => {
-            files.get(*file)?.hunks.iter().position(|h| {
+        SplitRow::Change {
+            del: None,
+            add: Some(a),
+        } => files
+            .get(a.file)?
+            .hunks
+            .iter()
+            .position(|h| h.buffer_rows.contains(&a.work_row))
+            .map(|hi| (a.file, hi)),
+        SplitRow::Change {
+            del: None,
+            add: None,
+        } => None,
+        SplitRow::Same { file, work_row, .. } => files
+            .get(*file)?
+            .hunks
+            .iter()
+            .position(|h| {
                 h.buffer_rows.contains(work_row)
                     || (!h.buffer_rows.is_empty()
                         && *work_row >= h.buffer_rows.start.saturating_sub(CTX)
                         && *work_row < h.buffer_rows.end + CTX)
-            }).map(|hi| (*file, hi))
-        }
+            })
+            .map(|hi| (*file, hi)),
         _ => None,
     }
 }
@@ -1042,17 +1325,23 @@ fn fit_split_visible(
 pub fn hunk_at(files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, usize)> {
     match flat.get(row)? {
         FlatRow::Del { file, hunk, .. } => Some((*file, *hunk)),
-        FlatRow::Add { file, work_row, .. } => {
-            files.get(*file)?.hunks.iter().position(|h| h.buffer_rows.contains(work_row)).map(|hi| (*file, hi))
-        }
-        FlatRow::Same { file, work_row, .. } => {
-            files.get(*file)?.hunks.iter().position(|h| {
+        FlatRow::Add { file, work_row, .. } => files
+            .get(*file)?
+            .hunks
+            .iter()
+            .position(|h| h.buffer_rows.contains(work_row))
+            .map(|hi| (*file, hi)),
+        FlatRow::Same { file, work_row, .. } => files
+            .get(*file)?
+            .hunks
+            .iter()
+            .position(|h| {
                 h.buffer_rows.contains(work_row)
                     || (!h.buffer_rows.is_empty()
                         && *work_row >= h.buffer_rows.start.saturating_sub(CTX)
                         && *work_row < h.buffer_rows.end + CTX)
-            }).map(|hi| (*file, hi))
-        }
+            })
+            .map(|hi| (*file, hi)),
         _ => None,
     }
 }
@@ -1074,9 +1363,11 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             DiffTarget::Unstaged => "No unstaged changes.",
             _ => "No uncommitted changes.",
         };
-        return Column(Modifier::new()
-            .fill_max_size()
-            .background(th.surface_container_low))
+        return Column(
+            Modifier::new()
+                .fill_max_size()
+                .background(th.surface_container_low),
+        )
         .child(
             Box(Modifier::new().fill_max_size().padding(Dp(16.0))).child(
                 Text(empty.to_string())
@@ -1092,22 +1383,29 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     let tab_key = tab_key_for(&target, only.as_ref());
     // Zed move_to_entry autoscroll: opening a tab lands the caret on the
     // first hunk of the focused file and centers it.
-    let want_focus = only.clone().or_else(|| files.first().map(|f| f.path.clone()));
+    let want_focus = only
+        .clone()
+        .or_else(|| files.first().map(|f| f.path.clone()));
     if let Some(focus) = want_focus {
         let caret_file = session.diff_caret().map(|(p, _, _)| p);
         if caret_file.as_ref() != Some(&focus) {
-            let row = files.iter().find(|f| f.path == focus).and_then(|f| {
-                f.hunks.iter().map(|h| h.buffer_rows.start).min()
-            }).unwrap_or(0);
+            let row = files
+                .iter()
+                .find(|f| f.path == focus)
+                .and_then(|f| f.hunks.iter().map(|h| h.buffer_rows.start).min())
+                .unwrap_or(0);
             session.set_diff_caret(Some((focus, row, 0)));
         }
     }
     let expanded: Rc<RefCell<HashSet<(PathBuf, usize)>>> =
-        remember_with_key(format!("rext:udiff_expanded:{tab_key}"), || RefCell::new(HashSet::new()));
+        remember_with_key(format!("rext:udiff_expanded:{tab_key}"), || {
+            RefCell::new(HashSet::new())
+        });
     let scroll: Rc<Cell<usize>> =
         remember_with_key(format!("rext:udiff_scroll:{tab_key}"), || Cell::new(0));
-    let metrics: Rc<RefCell<LineMetricsCache>> =
-        remember_with_key("rext:udiff_metrics", || RefCell::new(LineMetricsCache::default()));
+    let metrics: Rc<RefCell<LineMetricsCache>> = remember_with_key("rext:udiff_metrics", || {
+        RefCell::new(LineMetricsCache::default())
+    });
     // Diff-tab selection (char offsets into the flat visible text).
     // Zed selections live in the multibuffer; ours map back to the file.
     let diff_sel: Rc<RefCell<Option<(usize, usize)>>> =
@@ -1137,10 +1435,7 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 .gap(Dp(1.0))
                 .align_items(AlignItems::CENTER))
             .child(
-                Row(Modifier::new()
-                    .gap(Dp(1.0))
-                    .align_items(AlignItems::CENTER))
-                .child((
+                Row(Modifier::new().gap(Dp(1.0)).align_items(AlignItems::CENTER)).child((
                     {
                         let s = s.clone();
                         tip_box(
@@ -1151,13 +1446,21 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                                 .clip_rounded(Dp(7.0))
                                 .align_items(AlignItems::CENTER)
                                 .justify_content(JustifyContent::CENTER)
-                                .background(if split { th.secondary_container } else { Color::TRANSPARENT })
+                                .background(if split {
+                                    th.secondary_container
+                                } else {
+                                    Color::TRANSPARENT
+                                })
                                 .on_click(move || {
                                     s.diff_split.set(true);
                                     s.bump();
                                 }))
                             .child(
-                                AppIcon(Symbols::vertical_split, 16.0).color(if split { th.on_surface } else { th.on_surface_variant }),
+                                AppIcon(Symbols::vertical_split, 16.0).color(if split {
+                                    th.on_surface
+                                } else {
+                                    th.on_surface_variant
+                                }),
                             ),
                         )
                     },
@@ -1171,13 +1474,21 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                                 .clip_rounded(Dp(7.0))
                                 .align_items(AlignItems::CENTER)
                                 .justify_content(JustifyContent::CENTER)
-                                .background(if !split { th.secondary_container } else { Color::TRANSPARENT })
+                                .background(if !split {
+                                    th.secondary_container
+                                } else {
+                                    Color::TRANSPARENT
+                                })
                                 .on_click(move || {
                                     s.diff_split.set(false);
                                     s.bump();
                                 }))
                             .child(
-                                AppIcon(Symbols::splitscreen, 16.0).color(if !split { th.on_surface } else { th.on_surface_variant }),
+                                AppIcon(Symbols::splitscreen, 16.0).color(if !split {
+                                    th.on_surface
+                                } else {
+                                    th.on_surface_variant
+                                }),
                             ),
                         )
                     },
@@ -1195,7 +1506,9 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     // Last caret the paint loop centered (Zed autoscroll request): follow
     // only fires when the caret moves, so wheel position is never yanked.
     let followed: Rc<RefCell<Option<(PathBuf, usize, usize)>>> =
-        remember_with_key(format!("rext:udiff_followed:{tab_key}"), || RefCell::new(None));
+        remember_with_key(format!("rext:udiff_followed:{tab_key}"), || {
+            RefCell::new(None)
+        });
     let f_down = files.clone();
     let e_down = expanded.clone();
     let s_down = scroll.clone();
@@ -1237,7 +1550,13 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
     // Split mode hit-tests paired screen rows; unified uses flat rows.
     let hit_for = {
         let m_hit2 = m_hit_down.clone();
-        move |f_hit: &Rc<Vec<FileDiff>>, e_hit: &RefCell<HashSet<(PathBuf, usize)>>, s_hit: &Cell<usize>, x: f32, y: f32, x_shift: f32| -> Option<(usize, usize, usize)> {
+        move |f_hit: &Rc<Vec<FileDiff>>,
+              e_hit: &RefCell<HashSet<(PathBuf, usize)>>,
+              s_hit: &Cell<usize>,
+              x: f32,
+              y: f32,
+              x_shift: f32|
+              -> Option<(usize, usize, usize)> {
             let flat = flatten(f_hit, &e_hit.borrow());
             let row = (y / LINE_H) as usize + s_hit.get();
             let gutter_w = GUTTER_PAD * 2.0 + 4.0 * FONT_PX * 0.6;
@@ -1245,7 +1564,12 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
             if x_shift > 0.0 {
                 let pairs = pair_split(f_hit, &flat);
                 return match pairs.get(row) {
-                    Some(SplitRow::Same { text, file, work_row, .. }) => {
+                    Some(SplitRow::Same {
+                        text,
+                        file,
+                        work_row,
+                        ..
+                    }) => {
                         let mut mc = m_hit2.borrow_mut();
                         let m = mc.metrics(1, row, text, FONT_PX);
                         let col = LineMetricsCache::col_for_x(m, local_x).min(text.chars().count());
@@ -1254,15 +1578,26 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                     Some(SplitRow::Change { add: Some(a), .. }) => {
                         let mut mc = m_hit2.borrow_mut();
                         let m = mc.metrics(1, row, &a.text, FONT_PX);
-                        let col = LineMetricsCache::col_for_x(m, local_x).min(a.text.chars().count());
+                        let col =
+                            LineMetricsCache::col_for_x(m, local_x).min(a.text.chars().count());
                         Some((a.file, a.work_row, col))
                     }
                     _ => None,
                 };
             }
             match flat.get(row) {
-                Some(FlatRow::Same { text, file, work_row, .. })
-                | Some(FlatRow::Add { text, file, work_row, .. }) => {
+                Some(FlatRow::Same {
+                    text,
+                    file,
+                    work_row,
+                    ..
+                })
+                | Some(FlatRow::Add {
+                    text,
+                    file,
+                    work_row,
+                    ..
+                }) => {
                     let mut mc = m_hit2.borrow_mut();
                     let m = mc.metrics(1, row, text, FONT_PX);
                     let col = LineMetricsCache::col_for_x(m, local_x).min(text.chars().count());
@@ -1339,10 +1674,15 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                             match header_hit_at(ev.position.x) {
                                 HeaderHit::Fold => {
                                     let folded = s_open_down.diff_folded_files();
-                                    s_open_down.set_diff_file_folded(&path, !folded.contains(&path));
+                                    s_open_down
+                                        .set_diff_file_folded(&path, !folded.contains(&path));
                                 }
                                 HeaderHit::Stage => {
-                                    let staged = f_down.iter().find(|f| f.path == path).map(|f| f.staged.iter().all(|s| *s)).unwrap_or(false);
+                                    let staged = f_down
+                                        .iter()
+                                        .find(|f| f.path == path)
+                                        .map(|f| f.staged.iter().all(|s| *s))
+                                        .unwrap_or(false);
                                     s_open_down.git_toggle_file(&path, !staged);
                                 }
                                 HeaderHit::Open => {
@@ -1379,7 +1719,9 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let gap_hit = {
                     let r = flat.get(row).cloned();
                     match r {
-                        Some(FlatRow::Gap { file, gap, .. }) => Some((false, file, gap, PathBuf::new())),
+                        Some(FlatRow::Gap { file, gap, .. }) => {
+                            Some((false, file, gap, PathBuf::new()))
+                        }
                         Some(FlatRow::FileHeader(p)) => Some((true, 0, 0, p)),
                         _ => None,
                     }
@@ -1400,7 +1742,11 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                                 s_open_down.set_diff_file_folded(&path, !folded.contains(&path));
                             }
                             HeaderHit::Stage => {
-                                let staged = f_down.iter().find(|f| f.path == path).map(|f| f.staged.iter().all(|s| *s)).unwrap_or(false);
+                                let staged = f_down
+                                    .iter()
+                                    .find(|f| f.path == path)
+                                    .map(|f| f.staged.iter().all(|s| *s))
+                                    .unwrap_or(false);
                                 s_open_down.git_toggle_file(&path, !staged);
                             }
                             HeaderHit::Open => {
@@ -1414,14 +1760,27 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                         // Caret into the working-copy text (Zed excerpt caret).
                         // Shift+click extends without re-arming drag; plain
                         // click places the caret without selecting.
-                        if let Some((file, work_row, col)) = hit_for(&f_down, &e_down, &s_down, ev.position.x, ev.position.y, x_shift) {
+                        if let Some((file, work_row, col)) = hit_for(
+                            &f_down,
+                            &e_down,
+                            &s_down,
+                            ev.position.x,
+                            ev.position.y,
+                            x_shift,
+                        ) {
                             if !ev.modifiers.shift {
                                 drag_select_down.set(true);
                             }
                             let path = f_down[file].path.clone();
                             s_open_down.set_diff_caret(Some((path.clone(), work_row, col)));
                             // Mirror into the real buffer selection.
-                            place_real_caret(&s_open_down, &path, work_row, col, ev.modifiers.shift);
+                            place_real_caret(
+                                &s_open_down,
+                                &path,
+                                work_row,
+                                col,
+                                ev.modifiers.shift,
+                            );
                             // Anchor for a potential drag (Zed press anchor).
                             // Plain click: caret only — diff_sel stays None
                             // until the pointer actually moves. Split mode
@@ -1454,16 +1813,16 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                                 nearest_editable(&f_down, &flat, row)
                             };
                             if let Some((file, work_row, col)) = near {
-                            // Del/header/gutter clicks: land on the nearest
-                            // editable row instead of killing the caret.
-                            if !ev.modifiers.shift {
-                                drag_select_down.set(true);
-                            }
-                            let path = f_down[file].path.clone();
-                            s_open_down.set_diff_caret(Some((path.clone(), work_row, col)));
-                            place_real_caret(&s_open_down, &path, work_row, col, false);
-                            *sel_down.borrow_mut() = None;
-                            ev.consume();
+                                // Del/header/gutter clicks: land on the nearest
+                                // editable row instead of killing the caret.
+                                if !ev.modifiers.shift {
+                                    drag_select_down.set(true);
+                                }
+                                let path = f_down[file].path.clone();
+                                s_open_down.set_diff_caret(Some((path.clone(), work_row, col)));
+                                place_real_caret(&s_open_down, &path, work_row, col, false);
+                                *sel_down.borrow_mut() = None;
+                                ev.consume();
                             } else {
                                 s_open_down.set_diff_caret(None);
                                 *sel_down.borrow_mut() = None;
@@ -1490,7 +1849,9 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 }
                 // Anchor comes from the press, not diff_sel: plain clicks
                 // leave diff_sel None until the pointer actually moves.
-                let Some(anchor) = drag_anchor_move.get() else { return };
+                let Some(anchor) = drag_anchor_move.get() else {
+                    return;
+                };
                 let split_mode = *s_open_move.diff_split.get();
                 let div_x = s_open_move.diff_pane_w.with(|v| *v) * split_ratio(&s_open_move);
                 let x_shift = if split_mode { div_x + DIV_W } else { 0.0 };
@@ -1501,23 +1862,36 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 let local_x = (ev.position.x - x_shift - gutter_w - TEXT_PAD).max(0.0);
                 let (text, file, work_row, row) = if split_mode {
                     let pairs = pair_split(&f_move, &flat);
-                    let row = ((ev.position.y / LINE_H) as usize + s_move.get()).min(pairs.len().saturating_sub(1));
+                    let row = ((ev.position.y / LINE_H) as usize + s_move.get())
+                        .min(pairs.len().saturating_sub(1));
                     match pairs.get(row) {
-                        Some(SplitRow::Same { text, file, work_row, .. }) => {
-                            (text.clone(), *file, *work_row, row)
-                        }
+                        Some(SplitRow::Same {
+                            text,
+                            file,
+                            work_row,
+                            ..
+                        }) => (text.clone(), *file, *work_row, row),
                         Some(SplitRow::Change { add: Some(a), .. }) => {
                             (a.text.clone(), a.file, a.work_row, row)
                         }
                         _ => return,
                     }
                 } else {
-                    let row = ((ev.position.y / LINE_H) as usize + s_move.get()).min(flat.len().saturating_sub(1));
+                    let row = ((ev.position.y / LINE_H) as usize + s_move.get())
+                        .min(flat.len().saturating_sub(1));
                     match flat.get(row) {
-                        Some(FlatRow::Same { text, file, work_row, .. })
-                        | Some(FlatRow::Add { text, file, work_row, .. }) => {
-                            (text.clone(), *file, *work_row, row)
-                        }
+                        Some(FlatRow::Same {
+                            text,
+                            file,
+                            work_row,
+                            ..
+                        })
+                        | Some(FlatRow::Add {
+                            text,
+                            file,
+                            work_row,
+                            ..
+                        }) => (text.clone(), *file, *work_row, row),
                         _ => return,
                     }
                 };
@@ -1548,7 +1922,17 @@ pub fn SplitDiffPanel(session: SessionRef, target: DiffTarget, only: Option<Path
                 drag_anchor_up.set(None);
             })
             .on_key_event(move |ev: KeyEvent| {
-                diff_key(&s_key, &f_key, &e_key, &s_key2, &sel_key, &t_key, o_key.clone(), page_rows, &ev)
+                diff_key(
+                    &s_key,
+                    &f_key,
+                    &e_key,
+                    &s_key2,
+                    &sel_key,
+                    &t_key,
+                    o_key.clone(),
+                    page_rows,
+                    &ev,
+                )
             }),
         move |scope: &mut DrawScope| {
             let folded = sess_paint.diff_folded_files();
@@ -1617,12 +2001,19 @@ fn split_ratio(session: &SessionRef) -> f32 {
 
 /// Nearest editable (Same/Add) row at/around `row`: the row itself,
 /// else scanning outward. Used so Del/header clicks keep a live caret.
-fn nearest_editable(_files: &[FileDiff], flat: &[FlatRow], row: usize) -> Option<(usize, usize, usize)> {
+fn nearest_editable(
+    _files: &[FileDiff],
+    flat: &[FlatRow],
+    row: usize,
+) -> Option<(usize, usize, usize)> {
     let at = |i: usize| match flat.get(i) {
         Some(FlatRow::Same { file, work_row, .. }) => Some((*file, *work_row, 0)),
-        Some(FlatRow::Add { file, work_row, text, .. }) => {
-            Some((*file, *work_row, text.chars().count()))
-        }
+        Some(FlatRow::Add {
+            file,
+            work_row,
+            text,
+            ..
+        }) => Some((*file, *work_row, text.chars().count())),
         _ => None,
     };
     if row < flat.len() {
@@ -1689,9 +2080,7 @@ fn flat_range_to_buffer(flat: &[FlatRow], lo: usize, hi: usize) -> Option<(Point
     let work_at = |r: usize| -> Option<(usize, usize)> {
         match flat.get(r) {
             Some(FlatRow::Same { work_row, text, .. })
-            | Some(FlatRow::Add { work_row, text, .. }) => {
-                Some((*work_row, text.chars().count()))
-            }
+            | Some(FlatRow::Add { work_row, text, .. }) => Some((*work_row, text.chars().count())),
             _ => None,
         }
     };
@@ -1710,8 +2099,14 @@ fn flat_range_to_buffer(flat: &[FlatRow], lo: usize, hi: usize) -> Option<(Point
             (w, if nr == r0 { c0.min(len) } else { len })
         }
     };
-    let s = Point { row: sr, column: sc };
-    let e = Point { row: er, column: ec };
+    let s = Point {
+        row: sr,
+        column: sc,
+    };
+    let e = Point {
+        row: er,
+        column: ec,
+    };
     Some(if (sr, sc) <= (er, ec) { (s, e) } else { (e, s) })
 }
 
@@ -1752,33 +2147,55 @@ fn flat_text(r: &FlatRow) -> String {
 }
 
 /// Mirror the diff caret into the real file buffer (open silently if needed).
-fn place_real_caret(session: &SessionRef, path: &PathBuf, work_row: usize, col: usize, extend: bool) {
+fn place_real_caret(
+    session: &SessionRef,
+    path: &PathBuf,
+    work_row: usize,
+    col: usize,
+    extend: bool,
+) {
     use rext_core::Selection;
     let root = session.ws.borrow().root.clone();
     let abs = root.join(path);
     let mut ws = session.ws.borrow_mut();
     // Find or open the buffer without disturbing the active tab.
-    let id = ws.buffers.iter().find_map(|(id, h)| {
-        if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
-    }).or_else(|| {
-        rext_core::Buffer::open(&abs).ok().map(|b| {
-            let id = b.id;
-            ws.buffers.insert(id, rext_core::BufferHandle::new(b));
-            id
+    let id = ws
+        .buffers
+        .iter()
+        .find_map(|(id, h)| {
+            if h.buffer.path() == Some(abs.as_path()) {
+                Some(*id)
+            } else {
+                None
+            }
         })
-    });
+        .or_else(|| {
+            rext_core::Buffer::open(&abs).ok().map(|b| {
+                let id = b.id;
+                ws.buffers.insert(id, rext_core::BufferHandle::new(b));
+                id
+            })
+        });
     let Some(id) = id else { return };
-    let Some(h) = ws.buffers.get_mut(&id) else { return };
+    let Some(h) = ws.buffers.get_mut(&id) else {
+        return;
+    };
     let point = Point {
         row: work_row.min(h.buffer.len_lines().saturating_sub(1)),
-        column: col.min(h.buffer.line_len(work_row.min(h.buffer.len_lines().saturating_sub(1)))),
+        column: col.min(
+            h.buffer
+                .line_len(work_row.min(h.buffer.len_lines().saturating_sub(1))),
+        ),
     };
     let point = rext_core::clamp_point_pub(&h.buffer, point);
     h.history.seal();
     if extend {
-        h.selections.primary_mut().set_head(point, rext_core::SelectionGoal::None);
+        h.selections
+            .primary_mut()
+            .set_head(point, rext_core::SelectionGoal::None);
     } else {
-        h.selections.replace_all(&h.buffer, vec![Selection::caret(point)]);
+        h.selections
+            .replace_all(&h.buffer, vec![Selection::caret(point)]);
     }
     drop(ws);
     session.lsp_change(id);
@@ -1857,11 +2274,16 @@ fn diff_key(
     let caret_row = if split {
         pairs = pair_split(files, &flat);
         caret_pair_row(session, files, &pairs).unwrap_or_else(|| {
-            pairs.iter().position(|r| matches!(r, SplitRow::Change { .. })).unwrap_or(0)
+            pairs
+                .iter()
+                .position(|r| matches!(r, SplitRow::Change { .. }))
+                .unwrap_or(0)
         })
     } else {
         caret_flat_row(session, files, &flat).unwrap_or_else(|| {
-            flat.iter().position(|r| matches!(r, FlatRow::Del { .. } | FlatRow::Add { .. })).unwrap_or(0)
+            flat.iter()
+                .position(|r| matches!(r, FlatRow::Del { .. } | FlatRow::Add { .. }))
+                .unwrap_or(0)
         })
     };
     // Hunk under the caret in the painted row space.
@@ -1907,14 +2329,18 @@ fn diff_key(
                 let pairs = pair_split(files, &flat);
                 for r in pairs.iter().skip(caret_row) {
                     if let SplitRow::Gap { file, gap, .. } = r {
-                        expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
+                        expanded
+                            .borrow_mut()
+                            .insert((files[*file].path.clone(), *gap));
                         session.bump();
                         return true;
                     }
                 }
                 for r in &pairs {
                     if let SplitRow::Gap { file, gap, .. } = r {
-                        expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
+                        expanded
+                            .borrow_mut()
+                            .insert((files[*file].path.clone(), *gap));
                         session.bump();
                         return true;
                     }
@@ -1923,7 +2349,9 @@ fn diff_key(
             }
             for (i, r) in flat.iter().enumerate().skip(caret_row) {
                 if let FlatRow::Gap { file, gap, .. } = r {
-                    expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
+                    expanded
+                        .borrow_mut()
+                        .insert((files[*file].path.clone(), *gap));
                     session.bump();
                     return true;
                 }
@@ -1932,7 +2360,9 @@ fn diff_key(
             // Wrap: first gap in the view.
             for r in &flat {
                 if let FlatRow::Gap { file, gap, .. } = r {
-                    expanded.borrow_mut().insert((files[*file].path.clone(), *gap));
+                    expanded
+                        .borrow_mut()
+                        .insert((files[*file].path.clone(), *gap));
                     session.bump();
                     return true;
                 }
@@ -2040,7 +2470,10 @@ fn diff_key(
                     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
                     if lo < hi {
                         let chars: Vec<char> = text.chars().collect();
-                        let t: String = chars.get(lo..hi.min(chars.len())).map(|s| s.iter().collect()).unwrap_or_default();
+                        let t: String = chars
+                            .get(lo..hi.min(chars.len()))
+                            .map(|s| s.iter().collect())
+                            .unwrap_or_default();
                         if !t.contains('\n') && !t.is_empty() && t.chars().count() <= 80 {
                             session.find_query.set(t);
                         }
@@ -2075,7 +2508,9 @@ fn diff_key(
         None => {
             // Buffer edit: route into the real file buffer at the caret.
             let split = *session.diff_split.get();
-            diff_edit(session, files, &flat, diff_sel, scroll, act.cmd, act.extend, split)
+            diff_edit(
+                session, files, &flat, diff_sel, scroll, act.cmd, act.extend, split,
+            )
         }
     }
 }
@@ -2088,9 +2523,12 @@ pub fn caret_flat_row(session: &SessionRef, files: &[FileDiff], flat: &[FlatRow]
     let (path, work_row, _) = session.diff_caret()?;
     let fi = files.iter().position(|f| f.path == path)?;
     flat.iter().position(|r| match r {
-        FlatRow::Same { file, work_row: w, .. } | FlatRow::Add { file, work_row: w, .. } => {
-            *file == fi && *w == work_row
+        FlatRow::Same {
+            file, work_row: w, ..
         }
+        | FlatRow::Add {
+            file, work_row: w, ..
+        } => *file == fi && *w == work_row,
         _ => false,
     })
 }
@@ -2144,12 +2582,20 @@ fn diff_edit(
     };
     // Movements that stay inside the diff view (don't touch the buffer).
     match cmd {
-        Cmd::MoveUp | Cmd::MoveDown | Cmd::MovePageUp(_) | Cmd::MovePageDown(_)
-        | Cmd::MoveDocStart | Cmd::MoveDocEnd => {
+        Cmd::MoveUp
+        | Cmd::MoveDown
+        | Cmd::MovePageUp(_)
+        | Cmd::MovePageDown(_)
+        | Cmd::MoveDocStart
+        | Cmd::MoveDocEnd => {
             return diff_move(session, files, flat, scroll, diff_sel, cmd, extend, split);
         }
-        Cmd::MoveLeft | Cmd::MoveRight | Cmd::MoveHome | Cmd::MoveEnd
-        | Cmd::MoveWordLeft | Cmd::MoveWordRight => {
+        Cmd::MoveLeft
+        | Cmd::MoveRight
+        | Cmd::MoveHome
+        | Cmd::MoveEnd
+        | Cmd::MoveWordLeft
+        | Cmd::MoveWordRight => {
             return diff_move(session, files, flat, scroll, diff_sel, cmd, extend, split);
         }
         Cmd::SelectAll => {
@@ -2212,7 +2658,11 @@ fn diff_edit(
             let abs = root.join(&path);
             let mut ws = session.ws.borrow_mut();
             if let Some(id) = ws.buffers.iter().find_map(|(id, h)| {
-                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
+                if h.buffer.path() == Some(abs.as_path()) {
+                    Some(*id)
+                } else {
+                    None
+                }
             }) {
                 if let Some(h) = ws.buffers.get_mut(&id) {
                     match h.buffer.save() {
@@ -2235,7 +2685,11 @@ fn diff_edit(
             let root = session.ws.borrow().root.clone();
             let abs = root.join(&path);
             let id = session.ws.borrow().buffers.iter().find_map(|(id, h)| {
-                if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
+                if h.buffer.path() == Some(abs.as_path()) {
+                    Some(*id)
+                } else {
+                    None
+                }
             });
             if let Some(id) = id {
                 let mut ws = session.ws.borrow_mut();
@@ -2282,7 +2736,10 @@ fn diff_edit(
         if matches!(flat.get(flat_row), Some(FlatRow::Del { .. })) {
             return true; // consume: no-op like Zed's DeletedHunk regions.
         }
-        if matches!(flat.get(flat_row), Some(FlatRow::FileHeader(_) | FlatRow::Gap { .. })) {
+        if matches!(
+            flat.get(flat_row),
+            Some(FlatRow::FileHeader(_) | FlatRow::Gap { .. })
+        ) {
             return false;
         }
     }
@@ -2292,7 +2749,11 @@ fn diff_edit(
     let id = {
         let mut ws = session.ws.borrow_mut();
         match ws.buffers.iter().find_map(|(id, h)| {
-            if h.buffer.path() == Some(abs.as_path()) { Some(*id) } else { None }
+            if h.buffer.path() == Some(abs.as_path()) {
+                Some(*id)
+            } else {
+                None
+            }
         }) {
             Some(id) => id,
             None => match rext_core::Buffer::open(&abs) {
@@ -2310,11 +2771,16 @@ fn diff_edit(
     // selected text (Zed excerpt selection); otherwise collapse.
     {
         let mut ws = session.ws.borrow_mut();
-        let Some(h) = ws.buffers.get_mut(&id) else { return false };
+        let Some(h) = ws.buffers.get_mut(&id) else {
+            return false;
+        };
         let prow = work_row.min(h.buffer.len_lines().saturating_sub(1));
         let point = rext_core::clamp_point_pub(
             &h.buffer,
-            Point { row: prow, column: col.min(h.buffer.line_len(prow)) },
+            Point {
+                row: prow,
+                column: col.min(h.buffer.line_len(prow)),
+            },
         );
         let mut replaced = false;
         if let Some((a, b)) = *diff_sel.borrow() {
@@ -2335,7 +2801,8 @@ fn diff_edit(
             }
         }
         if !replaced {
-            h.selections.replace_all(&h.buffer, vec![Selection::caret(point)]);
+            h.selections
+                .replace_all(&h.buffer, vec![Selection::caret(point)]);
         }
     }
     match cmd {
@@ -2358,7 +2825,9 @@ fn diff_edit(
     // from the buffer each frame, no save needed — Ctrl+S saves).
     let (new_row, new_col) = {
         let ws = session.ws.borrow();
-        let Some(h) = ws.buffers.get(&id) else { return true };
+        let Some(h) = ws.buffers.get(&id) else {
+            return true;
+        };
         let head = h.head();
         (head.row, head.column)
     };
@@ -2418,9 +2887,15 @@ fn diff_move(
     };
     let editable = |i: usize| {
         if let Some(p) = pairs_opt {
-            matches!(p.get(i), Some(SplitRow::Same { .. }) | Some(SplitRow::Change { add: Some(_), .. }))
+            matches!(
+                p.get(i),
+                Some(SplitRow::Same { .. }) | Some(SplitRow::Change { add: Some(_), .. })
+            )
         } else {
-            matches!(flat.get(i), Some(FlatRow::Same { .. } | FlatRow::Add { .. }))
+            matches!(
+                flat.get(i),
+                Some(FlatRow::Same { .. } | FlatRow::Add { .. })
+            )
         }
     };
     let next_editable = |mut i: isize, dir: isize| -> Option<usize> {
@@ -2516,11 +2991,19 @@ fn diff_move(
             let is_word = |c: char| c.is_alphanumeric() || c == '_';
             let mut c = col;
             if matches!(cmd, Cmd::MoveWordLeft) {
-                while c > 0 && !is_word(chars[c - 1]) { c -= 1; }
-                while c > 0 && is_word(chars[c - 1]) { c -= 1; }
+                while c > 0 && !is_word(chars[c - 1]) {
+                    c -= 1;
+                }
+                while c > 0 && is_word(chars[c - 1]) {
+                    c -= 1;
+                }
             } else {
-                while c < chars.len() && !is_word(chars[c]) { c += 1; }
-                while c < chars.len() && is_word(chars[c]) { c += 1; }
+                while c < chars.len() && !is_word(chars[c]) {
+                    c += 1;
+                }
+                while c < chars.len() && is_word(chars[c]) {
+                    c += 1;
+                }
             }
             session.set_diff_caret(Some((files[fi].path.clone(), work_row, c)));
             place_real_caret(session, &files[fi].path, work_row, c, extend);
@@ -2623,15 +3106,27 @@ fn paint_file_header(
     th: &repose_core::Theme,
 ) {
     scope.draw_rect(
-        Rect { x: 0.0, y, w, h: LINE_H },
+        Rect {
+            x: 0.0,
+            y,
+            w,
+            h: LINE_H,
+        },
         th.surface_container_high,
         Px(0.0),
     );
     let folded = session.diff_folded_files().contains(path);
     // Chevron (Zed FileIcons chevron for folded state).
     scope.draw_text(
-        if folded { "›".to_string() } else { "⌄".to_string() },
-        Vec2 { x: 6.0, y: y + baseline },
+        if folded {
+            "›".to_string()
+        } else {
+            "⌄".to_string()
+        },
+        Vec2 {
+            x: 6.0,
+            y: y + baseline,
+        },
         chrome.gutter_fg_active,
         Px(FONT_PX * 0.9),
     );
@@ -2640,9 +3135,16 @@ fn paint_file_header(
     let entry = files.iter().find(|f| &f.path == path);
     let editable = entry.map(|f| f.editable).unwrap_or(true);
     if editable {
-        let staged = entry.map(|f| f.staged.iter().all(|s| *s) && !f.staged.is_empty()).unwrap_or(false);
+        let staged = entry
+            .map(|f| f.staged.iter().all(|s| *s) && !f.staged.is_empty())
+            .unwrap_or(false);
         scope.draw_rect_stroke(
-            Rect { x: 26.0, y: y + 5.0, w: 11.0, h: 11.0 },
+            Rect {
+                x: 26.0,
+                y: y + 5.0,
+                w: 11.0,
+                h: 11.0,
+            },
             chrome.gutter_fg,
             Px(2.0),
             Px(1.0),
@@ -2650,7 +3152,10 @@ fn paint_file_header(
         if staged {
             scope.draw_text(
                 "✓".to_string(),
-                Vec2 { x: 26.5, y: y + baseline - 1.0 },
+                Vec2 {
+                    x: 26.5,
+                    y: y + baseline - 1.0,
+                },
                 chrome.diff_added,
                 Px(FONT_PX * 0.75),
             );
@@ -2658,35 +3163,65 @@ fn paint_file_header(
     } else {
         scope.draw_text(
             "·".to_string(),
-            Vec2 { x: 26.0, y: y + baseline },
+            Vec2 {
+                x: 26.0,
+                y: y + baseline,
+            },
             chrome.gutter_fg,
             Px(FONT_PX * 0.75),
         );
     }
     // Filename + parent (Zed split path style); dirty dot after.
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
-    let parent = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let parent = path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
     let label = if parent.is_empty() {
         name.clone()
     } else {
         format!("{name}  {parent}")
     };
-    let deleted = session.git_entries.borrow().iter().find(|e| &e.path == path).is_some_and(|e| e.status.is_deleted());
+    let deleted = session
+        .git_entries
+        .borrow()
+        .iter()
+        .find(|e| &e.path == path)
+        .is_some_and(|e| e.status.is_deleted());
     let dirty = {
         let ws = session.ws.borrow();
         let abs = ws.root.join(path);
-        ws.buffers.values().any(|h| h.buffer.path() == Some(abs.as_path()) && h.buffer.dirty())
+        ws.buffers
+            .values()
+            .any(|h| h.buffer.path() == Some(abs.as_path()) && h.buffer.dirty())
     };
     scope.draw_text(
         label.clone(),
-        Vec2 { x: text_x, y: y + baseline },
-        if deleted { chrome.diff_deleted } else { th.on_surface },
+        Vec2 {
+            x: text_x,
+            y: y + baseline,
+        },
+        if deleted {
+            chrome.diff_deleted
+        } else {
+            th.on_surface
+        },
         Px(FONT_PX * 0.9),
     );
     // Dirty dot (Zed Indicator::dot Accent for dirty buffers).
     if dirty {
         let lx = text_x + label.chars().count() as f32 * FONT_PX * 0.55 + 8.0;
-        scope.draw_circle(Vec2 { x: lx, y: y + LINE_H / 2.0 }, 3.0, chrome.caret);
+        scope.draw_circle(
+            Vec2 {
+                x: lx,
+                y: y + LINE_H / 2.0,
+            },
+            3.0,
+            chrome.caret,
+        );
     }
     // DiffStat (Zed buffer-header-diff-stat): +added / -removed.
     if let Some(f) = entry {
@@ -2706,7 +3241,10 @@ fn paint_file_header(
             let stat = format!("+{added} -{removed}");
             scope.draw_text(
                 stat,
-                Vec2 { x: (w - 90.0).max(text_x + 40.0), y: y + baseline },
+                Vec2 {
+                    x: (w - 90.0).max(text_x + 40.0),
+                    y: y + baseline,
+                },
                 chrome.diff_added,
                 Px(FONT_PX * 0.8),
             );
@@ -2734,7 +3272,12 @@ fn paint_unified(
     let visible = (h / LINE_H).ceil() as usize + 1;
 
     scope.draw_rect(
-        Rect { x: 0.0, y: 0.0, w: gutter_w, h },
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: gutter_w,
+            h,
+        },
         chrome.gutter_bg,
         Px(0.0),
     );
@@ -2771,18 +3314,26 @@ fn paint_unified(
         let y = i as f32 * LINE_H;
         match row {
             FlatRow::FileHeader(path) => {
-                paint_file_header(scope, session, files, path, text_x, y, baseline, w, chrome, &th);
+                paint_file_header(
+                    scope, session, files, path, text_x, y, baseline, w, chrome, &th,
+                );
             }
             FlatRow::Gap { hidden, .. } => {
                 scope.draw_text(
                     format!("{} unchanged lines — click to expand", hidden.len()),
-                    Vec2 { x: text_x, y: y + baseline },
+                    Vec2 {
+                        x: text_x,
+                        y: y + baseline,
+                    },
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
                 scope.draw_text(
                     "…".to_string(),
-                    Vec2 { x: GUTTER_PAD, y: y + baseline },
+                    Vec2 {
+                        x: GUTTER_PAD,
+                        y: y + baseline,
+                    },
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
@@ -2796,12 +3347,22 @@ fn paint_unified(
                 };
                 if let Some(bg) = wash {
                     scope.draw_rect(
-                        Rect { x: gutter_w, y, w: (w - gutter_w).max(0.0), h: LINE_H },
+                        Rect {
+                            x: gutter_w,
+                            y,
+                            w: (w - gutter_w).max(0.0),
+                            h: LINE_H,
+                        },
                         bg,
                         Px(0.0),
                     );
                     scope.draw_rect(
-                        Rect { x: gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 },
+                        Rect {
+                            x: gutter_w - 4.0,
+                            y: y + 3.0,
+                            w: 3.0,
+                            h: LINE_H - 6.0,
+                        },
                         sign_color,
                         Px(0.0),
                     );
@@ -2809,14 +3370,46 @@ fn paint_unified(
                 // Word highlights inside Modified hunks (Zed, modified only).
                 // Paired by hunk-relative row index (Zed word_diffs), not
                 // by text equality (breaks on duplicate lines).
-                if let FlatRow::Del { file, hunk, base_row, .. } = row {
-                    paint_word_diffs(scope, files, *file, *hunk, *base_row, text, flat_idx, text_x, y + baseline, chrome, cache);
+                if let FlatRow::Del {
+                    file,
+                    hunk,
+                    base_row,
+                    ..
+                } = row
+                {
+                    paint_word_diffs(
+                        scope,
+                        files,
+                        *file,
+                        *hunk,
+                        *base_row,
+                        text,
+                        flat_idx,
+                        text_x,
+                        y + baseline,
+                        chrome,
+                        cache,
+                    );
                 } else if let FlatRow::Add { file, work_row, .. } = row {
-                    paint_word_for_add(scope, files, *file, *work_row, text, flat_idx, text_x, y + baseline, chrome, cache);
+                    paint_word_for_add(
+                        scope,
+                        files,
+                        *file,
+                        *work_row,
+                        text,
+                        flat_idx,
+                        text_x,
+                        y + baseline,
+                        chrome,
+                        cache,
+                    );
                 }
                 scope.draw_text(
                     sign.to_string(),
-                    Vec2 { x: gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline },
+                    Vec2 {
+                        x: gutter_w - GUTTER_PAD - FONT_PX * 0.55,
+                        y: y + baseline,
+                    },
                     sign_color,
                     Px(FONT_PX * 0.85),
                 );
@@ -2832,7 +3425,12 @@ fn paint_unified(
                         let x0 = text_x + LineMetricsCache::x_for_col(m, s);
                         let x1 = text_x + LineMetricsCache::x_for_col(m, e);
                         scope.draw_rect(
-                            Rect { x: x0, y, w: (x1 - x0).max(2.0), h: LINE_H },
+                            Rect {
+                                x: x0,
+                                y,
+                                w: (x1 - x0).max(2.0),
+                                h: LINE_H,
+                            },
                             chrome.selection,
                             Px(0.0),
                         );
@@ -2841,7 +3439,10 @@ fn paint_unified(
                 if !text.is_empty() {
                     scope.draw_text_with_family(
                         text.clone(),
-                        Vec2 { x: text_x, y: y + baseline },
+                        Vec2 {
+                            x: text_x,
+                            y: y + baseline,
+                        },
                         chrome.text,
                         Px(FONT_PX),
                         CODE_FAMILY,
@@ -2855,16 +3456,23 @@ fn paint_unified(
                 // Caret.
                 if let Some((ref cp, cw, cc)) = caret {
                     let here = match row {
-                        FlatRow::Same { file, work_row, .. } | FlatRow::Add { file, work_row, .. } => {
+                        FlatRow::Same { file, work_row, .. }
+                        | FlatRow::Add { file, work_row, .. } => {
                             files[*file].path == *cp && *work_row == cw
                         }
                         _ => false,
                     };
                     if here {
                         let m = cache.metrics(1, flat_idx, text, FONT_PX);
-                        let cx = text_x + LineMetricsCache::x_for_col(m, cc.min(text.chars().count()));
+                        let cx =
+                            text_x + LineMetricsCache::x_for_col(m, cc.min(text.chars().count()));
                         scope.draw_rect(
-                            Rect { x: cx, y: y + 2.0, w: 2.0, h: LINE_H - 4.0 },
+                            Rect {
+                                x: cx,
+                                y: y + 2.0,
+                                w: 2.0,
+                                h: LINE_H - 4.0,
+                            },
                             chrome.caret,
                             Px(0.0),
                         );
@@ -2880,7 +3488,12 @@ fn paint_unified(
     }
 
     scope.draw_rect(
-        Rect { x: gutter_w, y: 0.0, w: 1.0, h },
+        Rect {
+            x: gutter_w,
+            y: 0.0,
+            w: 1.0,
+            h,
+        },
         chrome.border,
         Px(0.0),
     );
@@ -3030,11 +3643,47 @@ fn paint_split(
     let visible = (h / LINE_H).ceil() as usize + 1;
 
     // Pane backgrounds + gutters.
-    scope.draw_rect(Rect { x: 0.0, y: 0.0, w: left_w, h }, chrome.editor_bg, Px(0.0));
-    scope.draw_rect(Rect { x: 0.0, y: 0.0, w: gutter_w, h }, chrome.gutter_bg, Px(0.0));
-    scope.draw_rect(Rect { x: right_x, y: 0.0, w: gutter_w, h }, chrome.gutter_bg, Px(0.0));
+    scope.draw_rect(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: left_w,
+            h,
+        },
+        chrome.editor_bg,
+        Px(0.0),
+    );
+    scope.draw_rect(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: gutter_w,
+            h,
+        },
+        chrome.gutter_bg,
+        Px(0.0),
+    );
+    scope.draw_rect(
+        Rect {
+            x: right_x,
+            y: 0.0,
+            w: gutter_w,
+            h,
+        },
+        chrome.gutter_bg,
+        Px(0.0),
+    );
     // Divider line (Zed split-resize-handle).
-    scope.draw_rect(Rect { x: left_w, y: 0.0, w: 1.0, h }, chrome.border, Px(0.0));
+    scope.draw_rect(
+        Rect {
+            x: left_w,
+            y: 0.0,
+            w: 1.0,
+            h,
+        },
+        chrome.border,
+        Px(0.0),
+    );
 
     let caret = session.diff_caret();
     // Right-pane offsets for selection paint.
@@ -3049,16 +3698,27 @@ fn paint_split(
     // left/right sides stay side-aware. Order matches diff_find_matches
     // (left-then-right per pair row).
     let find_query = find_search_query(session);
-    let find_total = find_query.as_ref().map(|q| {
-        pairs.iter().map(|r| match r {
-            SplitRow::Same { text, .. } => 2 * q.find_in_line(text).len(),
-            SplitRow::Change { del, add } => {
-                del.as_ref().map(|d| q.find_in_line(&d.text).len()).unwrap_or(0)
-                    + add.as_ref().map(|a| q.find_in_line(&a.text).len()).unwrap_or(0)
-            }
-            _ => 0,
-        }).sum::<usize>()
-    }).unwrap_or(0);
+    let find_total = find_query
+        .as_ref()
+        .map(|q| {
+            pairs
+                .iter()
+                .map(|r| match r {
+                    SplitRow::Same { text, .. } => 2 * q.find_in_line(text).len(),
+                    SplitRow::Change { del, add } => {
+                        del.as_ref()
+                            .map(|d| q.find_in_line(&d.text).len())
+                            .unwrap_or(0)
+                            + add
+                                .as_ref()
+                                .map(|a| q.find_in_line(&a.text).len())
+                                .unwrap_or(0)
+                    }
+                    _ => 0,
+                })
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
     let find_active = (*session.find_match_idx.get()).min(find_total.saturating_sub(1));
     // Global match counter across paint rows, same order as
     // diff_find_matches (left-then-right per pair row).
@@ -3069,25 +3729,60 @@ fn paint_split(
         let y = i as f32 * LINE_H;
         match row {
             SplitRow::Header(path) => {
-                paint_file_header(scope, session, files, path, l_text_x, y, baseline, w, chrome, &th);
+                paint_file_header(
+                    scope, session, files, path, l_text_x, y, baseline, w, chrome, &th,
+                );
             }
             SplitRow::Gap { hidden, .. } => {
                 let label = format!("{} unchanged lines — click to expand", hidden.len());
-                scope.draw_text(fit_text(cache, flat_idx, &label, l_text_x, left_w, FONT_PX * 0.85), Vec2 { x: l_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
-                scope.draw_text(label, Vec2 { x: r_text_x, y: y + baseline }, chrome.gutter_fg, Px(FONT_PX * 0.85));
+                scope.draw_text(
+                    fit_text(cache, flat_idx, &label, l_text_x, left_w, FONT_PX * 0.85),
+                    Vec2 {
+                        x: l_text_x,
+                        y: y + baseline,
+                    },
+                    chrome.gutter_fg,
+                    Px(FONT_PX * 0.85),
+                );
+                scope.draw_text(
+                    label,
+                    Vec2 {
+                        x: r_text_x,
+                        y: y + baseline,
+                    },
+                    chrome.gutter_fg,
+                    Px(FONT_PX * 0.85),
+                );
             }
             // Zed LHS base excerpt: unchanged lines render text on both
             // sides (5247/5304, 5250/5307), not just line numbers.
-            SplitRow::Same { text, base_row, work_row, .. } => {
+            SplitRow::Same {
+                text,
+                base_row,
+                work_row,
+                ..
+            } => {
                 // Left: base line number + text, gated at the divider
                 // (panel-edge clip) so long base lines never bleed right.
                 scope.draw_text(
                     format!("{}", base_row + 1),
-                    Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline },
+                    Vec2 {
+                        x: gutter_w - GUTTER_PAD - 20.0,
+                        y: y + baseline,
+                    },
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
-                scope.draw_text_with_family(fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                scope.draw_text_with_family(
+                    fit_text(cache, flat_idx, text, l_text_x, left_w, FONT_PX),
+                    Vec2 {
+                        x: l_text_x,
+                        y: y + baseline,
+                    },
+                    chrome.text,
+                    Px(FONT_PX),
+                    CODE_FAMILY,
+                );
                 if let Some(q) = find_query.as_ref() {
                     let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, text)
                         .iter()
@@ -3097,16 +3792,34 @@ fn paint_split(
                             (*s, *e, active)
                         })
                         .collect();
-                    paint_find_underlines(scope, text, flat_idx, l_text_x, y, &ranges, chrome, cache);
+                    paint_find_underlines(
+                        scope, text, flat_idx, l_text_x, y, &ranges, chrome, cache,
+                    );
                 }
                 // Right: work number + sign + text + caret/selection.
                 scope.draw_text(
                     format!("{}", work_row + 1),
-                    Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline },
+                    Vec2 {
+                        x: r_gutter_x + GUTTER_PAD,
+                        y: y + baseline,
+                    },
                     chrome.gutter_fg,
                     Px(FONT_PX * 0.85),
                 );
-                paint_split_rhs(scope, files, text, flat_idx, row, r_text_x, y + baseline, chrome, diff_sel, cache, &offsets, &caret);
+                paint_split_rhs(
+                    scope,
+                    files,
+                    text,
+                    flat_idx,
+                    row,
+                    r_text_x,
+                    y + baseline,
+                    chrome,
+                    diff_sel,
+                    cache,
+                    &offsets,
+                    &caret,
+                );
                 if let Some(q) = find_query.as_ref() {
                     let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, text)
                         .iter()
@@ -3116,7 +3829,9 @@ fn paint_split(
                             (*s, *e, active)
                         })
                         .collect();
-                    paint_find_underlines(scope, text, flat_idx, r_text_x, y, &ranges, chrome, cache);
+                    paint_find_underlines(
+                        scope, text, flat_idx, r_text_x, y, &ranges, chrome, cache,
+                    );
                 }
             }
             // Zed modified pair: old text left (red wash) + new text right
@@ -3126,12 +3841,59 @@ fn paint_split(
             SplitRow::Change { del, add } => {
                 // Left (base) side.
                 if let Some(d) = del {
-                    scope.draw_rect(Rect { x: gutter_w, y, w: (left_w - gutter_w).max(0.0), h: LINE_H }, chrome.diff_deleted_bg, Px(0.0));
-                    scope.draw_rect(Rect { x: gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_deleted, Px(0.0));
-                    scope.draw_text(format!("{}", d.base_row + 1), Vec2 { x: gutter_w - GUTTER_PAD - 20.0, y: y + baseline }, chrome.diff_deleted, Px(FONT_PX * 0.85));
-                    paint_word_diffs(scope, files, d.file, d.hunk, d.base_row, &d.text, flat_idx, l_text_x, y + baseline, chrome, cache);
+                    scope.draw_rect(
+                        Rect {
+                            x: gutter_w,
+                            y,
+                            w: (left_w - gutter_w).max(0.0),
+                            h: LINE_H,
+                        },
+                        chrome.diff_deleted_bg,
+                        Px(0.0),
+                    );
+                    scope.draw_rect(
+                        Rect {
+                            x: gutter_w - 4.0,
+                            y: y + 3.0,
+                            w: 3.0,
+                            h: LINE_H - 6.0,
+                        },
+                        chrome.diff_deleted,
+                        Px(0.0),
+                    );
+                    scope.draw_text(
+                        format!("{}", d.base_row + 1),
+                        Vec2 {
+                            x: gutter_w - GUTTER_PAD - 20.0,
+                            y: y + baseline,
+                        },
+                        chrome.diff_deleted,
+                        Px(FONT_PX * 0.85),
+                    );
+                    paint_word_diffs(
+                        scope,
+                        files,
+                        d.file,
+                        d.hunk,
+                        d.base_row,
+                        &d.text,
+                        flat_idx,
+                        l_text_x,
+                        y + baseline,
+                        chrome,
+                        cache,
+                    );
                     if !d.text.is_empty() {
-                        scope.draw_text_with_family(fit_text(cache, flat_idx, d.text.as_str(), l_text_x, left_w, FONT_PX), Vec2 { x: l_text_x, y: y + baseline }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+                        scope.draw_text_with_family(
+                            fit_text(cache, flat_idx, d.text.as_str(), l_text_x, left_w, FONT_PX),
+                            Vec2 {
+                                x: l_text_x,
+                                y: y + baseline,
+                            },
+                            chrome.text,
+                            Px(FONT_PX),
+                            CODE_FAMILY,
+                        );
                     }
                     paint_hunk_controls(scope, files, d.file, d.hunk, y, chrome);
                     if let Some(q) = find_query.as_ref() {
@@ -3143,17 +3905,77 @@ fn paint_split(
                                 (*s, *e, active)
                             })
                             .collect();
-                        paint_find_underlines(scope, &d.text, flat_idx, l_text_x, y, &ranges, chrome, cache);
+                        paint_find_underlines(
+                            scope, &d.text, flat_idx, l_text_x, y, &ranges, chrome, cache,
+                        );
                     }
                 }
                 // Right (work) side.
                 if let Some(a) = add {
-                    scope.draw_rect(Rect { x: right_x + gutter_w, y, w: (w - right_x - gutter_w).max(0.0), h: LINE_H }, chrome.diff_added_bg, Px(0.0));
-                    scope.draw_rect(Rect { x: right_x + gutter_w - 4.0, y: y + 3.0, w: 3.0, h: LINE_H - 6.0 }, chrome.diff_added, Px(0.0));
-                    scope.draw_text(format!("{}", a.work_row + 1), Vec2 { x: r_gutter_x + GUTTER_PAD, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
-                    scope.draw_text("+".to_string(), Vec2 { x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55, y: y + baseline }, chrome.diff_added, Px(FONT_PX * 0.85));
-                    paint_word_for_add(scope, files, a.file, a.work_row, &a.text, flat_idx, r_text_x, y + baseline, chrome, cache);
-                    paint_split_rhs(scope, files, a.text.as_str(), flat_idx, row, r_text_x, y + baseline, chrome, diff_sel, cache, &offsets, &caret);
+                    scope.draw_rect(
+                        Rect {
+                            x: right_x + gutter_w,
+                            y,
+                            w: (w - right_x - gutter_w).max(0.0),
+                            h: LINE_H,
+                        },
+                        chrome.diff_added_bg,
+                        Px(0.0),
+                    );
+                    scope.draw_rect(
+                        Rect {
+                            x: right_x + gutter_w - 4.0,
+                            y: y + 3.0,
+                            w: 3.0,
+                            h: LINE_H - 6.0,
+                        },
+                        chrome.diff_added,
+                        Px(0.0),
+                    );
+                    scope.draw_text(
+                        format!("{}", a.work_row + 1),
+                        Vec2 {
+                            x: r_gutter_x + GUTTER_PAD,
+                            y: y + baseline,
+                        },
+                        chrome.diff_added,
+                        Px(FONT_PX * 0.85),
+                    );
+                    scope.draw_text(
+                        "+".to_string(),
+                        Vec2 {
+                            x: right_x + gutter_w - GUTTER_PAD - FONT_PX * 0.55,
+                            y: y + baseline,
+                        },
+                        chrome.diff_added,
+                        Px(FONT_PX * 0.85),
+                    );
+                    paint_word_for_add(
+                        scope,
+                        files,
+                        a.file,
+                        a.work_row,
+                        &a.text,
+                        flat_idx,
+                        r_text_x,
+                        y + baseline,
+                        chrome,
+                        cache,
+                    );
+                    paint_split_rhs(
+                        scope,
+                        files,
+                        a.text.as_str(),
+                        flat_idx,
+                        row,
+                        r_text_x,
+                        y + baseline,
+                        chrome,
+                        diff_sel,
+                        cache,
+                        &offsets,
+                        &caret,
+                    );
                     if let Some(q) = find_query.as_ref() {
                         let ranges: Vec<(usize, usize, bool)> = find_cols_in(q, &a.text)
                             .iter()
@@ -3163,12 +3985,19 @@ fn paint_split(
                                 (*s, *e, active)
                             })
                             .collect();
-                        paint_find_underlines(scope, &a.text, flat_idx, r_text_x, y, &ranges, chrome, cache);
+                        paint_find_underlines(
+                            scope, &a.text, flat_idx, r_text_x, y, &ranges, chrome, cache,
+                        );
                     }
                 } else {
                     // Zed zero-height deleted marker on the right gutter.
                     scope.draw_rect(
-                        Rect { x: r_gutter_x + 2.0, y: y + LINE_H / 2.0 - 3.0, w: 12.0, h: 6.0 },
+                        Rect {
+                            x: r_gutter_x + 2.0,
+                            y: y + LINE_H / 2.0 - 3.0,
+                            w: 12.0,
+                            h: 6.0,
+                        },
                         chrome.diff_deleted,
                         Px(3.0),
                     );
@@ -3177,7 +4006,16 @@ fn paint_split(
         }
     }
 
-    scope.draw_rect(Rect { x: right_x + gutter_w, y: 0.0, w: 1.0, h }, chrome.border, Px(0.0));
+    scope.draw_rect(
+        Rect {
+            x: right_x + gutter_w,
+            y: 0.0,
+            w: 1.0,
+            h,
+        },
+        chrome.border,
+        Px(0.0),
+    );
 }
 
 /// Right-pane text + selection + caret for one pair row (Zed RHS editor:
@@ -3208,24 +4046,51 @@ fn paint_split_rhs(
             let m = cache.metrics(2, flat_idx, text, FONT_PX);
             let x0 = text_x + LineMetricsCache::x_for_col(m, s);
             let x1 = text_x + LineMetricsCache::x_for_col(m, e);
-            scope.draw_rect(Rect { x: x0, y, w: (x1 - x0).max(2.0), h: LINE_H }, chrome.selection, Px(0.0));
+            scope.draw_rect(
+                Rect {
+                    x: x0,
+                    y,
+                    w: (x1 - x0).max(2.0),
+                    h: LINE_H,
+                },
+                chrome.selection,
+                Px(0.0),
+            );
         }
     }
     if !text.is_empty() {
-        scope.draw_text_with_family(text.to_string(), Vec2 { x: text_x, y: baseline_y }, chrome.text, Px(FONT_PX), CODE_FAMILY);
+        scope.draw_text_with_family(
+            text.to_string(),
+            Vec2 {
+                x: text_x,
+                y: baseline_y,
+            },
+            chrome.text,
+            Px(FONT_PX),
+            CODE_FAMILY,
+        );
     }
     if let Some((cp, cw, cc)) = caret {
         let here = match row {
-            SplitRow::Same { file, work_row, .. } => {
-                files[*file].path == *cp && *work_row == *cw
+            SplitRow::Same { file, work_row, .. } => files[*file].path == *cp && *work_row == *cw,
+            SplitRow::Change { add: Some(a), .. } => {
+                a.file < files.len() && files[a.file].path == *cp && a.work_row == *cw
             }
-            SplitRow::Change { add: Some(a), .. } => a.file < files.len() && files[a.file].path == *cp && a.work_row == *cw,
             _ => false,
         };
         if here {
             let m = cache.metrics(2, flat_idx, text, FONT_PX);
             let cx = text_x + LineMetricsCache::x_for_col(m, (*cc).min(text.chars().count()));
-            scope.draw_rect(Rect { x: cx, y: y + 2.0, w: 2.0, h: LINE_H - 4.0 }, chrome.caret, Px(0.0));
+            scope.draw_rect(
+                Rect {
+                    x: cx,
+                    y: y + 2.0,
+                    w: 2.0,
+                    h: LINE_H - 4.0,
+                },
+                chrome.caret,
+                Px(0.0),
+            );
         }
     }
 }
@@ -3253,17 +4118,32 @@ fn paint_word_diffs(
     }
     let rel_idx = base_row.saturating_sub(h.base_rows.start);
     // Counterpart Add row: same hunk-relative index into the work range.
-    let counterpart_wr = h.buffer_rows.start + rel_idx.min(h.buffer_rows.len().saturating_sub(1).max(0));
+    let counterpart_wr =
+        h.buffer_rows.start + rel_idx.min(h.buffer_rows.len().saturating_sub(1).max(0));
     let counterpart = if h.buffer_rows.is_empty() {
         String::new()
     } else {
-        f.rows.iter().find_map(|r| match r {
-            DiffRow::Add { text, work_row, .. } if *work_row == counterpart_wr => Some(text.clone()),
-            _ => None,
-        }).unwrap_or_default()
+        f.rows
+            .iter()
+            .find_map(|r| match r {
+                DiffRow::Add { text, work_row, .. } if *work_row == counterpart_wr => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
     };
     let (ranges, _) = rext_core::word_ranges(row_text, &counterpart);
-    paint_word_rects(scope, row_text, ranges, flat_idx, text_x, baseline_y, chrome.diff_word_deleted_bg, cache);
+    paint_word_rects(
+        scope,
+        row_text,
+        ranges,
+        flat_idx,
+        text_x,
+        baseline_y,
+        chrome.diff_word_deleted_bg,
+        cache,
+    );
 }
 
 /// Word highlights for an Add row: per-row diff against the Del row at
@@ -3281,19 +4161,43 @@ fn paint_word_for_add(
     cache: &mut LineMetricsCache,
 ) {
     let Some(f) = files.get(file) else { return };
-    let Some(hi) = f.hunks.iter().position(|h| h.buffer_rows.contains(&work_row)) else { return };
+    let Some(hi) = f
+        .hunks
+        .iter()
+        .position(|h| h.buffer_rows.contains(&work_row))
+    else {
+        return;
+    };
     let h = &f.hunks[hi];
     if h.kind != rext_core::HunkKind::Modified {
         return;
     }
     let rel_idx = work_row.saturating_sub(h.buffer_rows.start);
     let base_row = h.base_rows.start + rel_idx.min(h.base_rows.len().saturating_sub(1).max(0));
-    let counterpart = f.rows.iter().find_map(|r| match r {
-        DiffRow::Del { text: t, hunk, base_row: b, .. } if *hunk == hi && *b == base_row => Some(t.clone()),
-        _ => None,
-    }).unwrap_or_default();
+    let counterpart = f
+        .rows
+        .iter()
+        .find_map(|r| match r {
+            DiffRow::Del {
+                text: t,
+                hunk,
+                base_row: b,
+                ..
+            } if *hunk == hi && *b == base_row => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
     let (_, row_ranges) = rext_core::word_ranges(&counterpart, text);
-    paint_word_rects(scope, text, row_ranges, flat_idx, text_x, baseline_y, chrome.diff_word_added_bg, cache);
+    paint_word_rects(
+        scope,
+        text,
+        row_ranges,
+        flat_idx,
+        text_x,
+        baseline_y,
+        chrome.diff_word_added_bg,
+        cache,
+    );
 }
 
 /// Word rects at measured advances (Zed display-converter positions).
@@ -3349,13 +4253,19 @@ fn paint_hunk_controls(
     // Line-number slot, then the sign column keeps its -/+ marker.
     scope.draw_text(
         if staged { "–" } else { "+" }.to_string(),
-        Vec2 { x: 2.0, y: baseline },
+        Vec2 {
+            x: 2.0,
+            y: baseline,
+        },
         chrome.gutter_fg_active,
         Px(FONT_PX * 0.8),
     );
     scope.draw_text(
         "‹›".to_string(),
-        Vec2 { x: 14.0, y: baseline },
+        Vec2 {
+            x: 14.0,
+            y: baseline,
+        },
         chrome.gutter_fg,
         Px(FONT_PX * 0.75),
     );
@@ -3371,12 +4281,33 @@ mod tests {
             editable: true,
             origin: None,
             rows: vec![
-                DiffRow::Same { text: "alpha".into(), work_row: 0, base_row: 0 },
-                DiffRow::Del { text: "beta".into(), hunk: 0, base_row: 1 },
-                DiffRow::Add { text: "BETA".into(), work_row: 1 },
-                DiffRow::Same { text: "gamma".into(), work_row: 2, base_row: 2 },
-                DiffRow::Gap { hidden: vec![("delta".into(), 3, 3), ("eps".into(), 4, 4)] },
-                DiffRow::Same { text: "zeta".into(), work_row: 5, base_row: 5 },
+                DiffRow::Same {
+                    text: "alpha".into(),
+                    work_row: 0,
+                    base_row: 0,
+                },
+                DiffRow::Del {
+                    text: "beta".into(),
+                    hunk: 0,
+                    base_row: 1,
+                },
+                DiffRow::Add {
+                    text: "BETA".into(),
+                    work_row: 1,
+                },
+                DiffRow::Same {
+                    text: "gamma".into(),
+                    work_row: 2,
+                    base_row: 2,
+                },
+                DiffRow::Gap {
+                    hidden: vec![("delta".into(), 3, 3), ("eps".into(), 4, 4)],
+                },
+                DiffRow::Same {
+                    text: "zeta".into(),
+                    work_row: 5,
+                    base_row: 5,
+                },
             ],
             hunks: vec![rext_core::DiffHunk {
                 buffer_rows: 1..2,
@@ -3432,8 +4363,14 @@ mod tests {
         let flat = flatten(&files, &HashSet::new());
         let pairs = pair_split(&files, &flat);
         assert_eq!(flat_offset(&flat, 2, 0), 12);
-        assert_eq!(split_offset(&pairs, 2, 0), "f.txt".len() + 1 + "alpha".len() + 1);
-        assert_eq!(flat_offset(&flat, 3, 0), "f.txt".len() + 1 + "alpha".len() + 1 + "beta".len() + 1);
+        assert_eq!(
+            split_offset(&pairs, 2, 0),
+            "f.txt".len() + 1 + "alpha".len() + 1
+        );
+        assert_eq!(
+            flat_offset(&flat, 3, 0),
+            "f.txt".len() + 1 + "alpha".len() + 1 + "beta".len() + 1
+        );
     }
 
     #[test]
@@ -3445,28 +4382,48 @@ mod tests {
         let pairs = pair_split(&files, &flat);
         // header + Same + Change(beta/BETA) + Same + Gap + Same = 6 rows
         assert_eq!(pairs.len(), 6);
-        assert!(matches!(&pairs[2], SplitRow::Change { del: Some(d), add: Some(a) }
-            if d.text == "beta" && a.text == "BETA"));
+        assert!(
+            matches!(&pairs[2], SplitRow::Change { del: Some(d), add: Some(a) }
+            if d.text == "beta" && a.text == "BETA")
+        );
         // Same rows pass through on both sides.
         assert!(matches!(&pairs[1], SplitRow::Same { .. }));
         // Right-side text of the pair is the work text.
         assert_eq!(split_right_text(&pairs[2]), "BETA");
         // Offsets live in pair space: pair row 2 follows header+alpha.
-        assert_eq!(split_offset(&pairs, 2, 0), "f.txt".len() + 1 + "alpha".len() + 1);
+        assert_eq!(
+            split_offset(&pairs, 2, 0),
+            "f.txt".len() + 1 + "alpha".len() + 1
+        );
         // Selection inside the pair maps back to buffer row 1.
-        let (s, e) = split_range_to_buffer(&pairs, split_offset(&pairs, 2, 1), split_offset(&pairs, 2, 3)).unwrap();
+        let (s, e) = split_range_to_buffer(
+            &pairs,
+            split_offset(&pairs, 2, 1),
+            split_offset(&pairs, 2, 3),
+        )
+        .unwrap();
         assert_eq!((s.row, s.column), (1, 1));
         assert_eq!((e.row, e.column), (1, 3));
         // Hunk lookup resolves through the pair.
         assert_eq!(hunk_at_pair(&files, &pairs, 2), Some((0, 0)));
         // Pure deletion rides alone with an empty right side + pill.
         let mut dels = sample_files();
-        dels[0].rows = vec![DiffRow::Del { text: "gone".into(), hunk: 0, base_row: 0 }];
+        dels[0].rows = vec![DiffRow::Del {
+            text: "gone".into(),
+            hunk: 0,
+            base_row: 0,
+        }];
         dels[0].hunks[0].buffer_rows = 0..0;
         dels[0].hunks[0].base_rows = 0..1;
         let dflat = flatten(&dels, &HashSet::new());
         let dpairs = pair_split(&dels, &dflat);
-        assert!(matches!(&dpairs[1], SplitRow::Change { del: Some(_), add: None }));
+        assert!(matches!(
+            &dpairs[1],
+            SplitRow::Change {
+                del: Some(_),
+                add: None
+            }
+        ));
         assert_eq!(split_right_text(&dpairs[1]), "");
     }
 
@@ -3494,7 +4451,9 @@ mod tests {
         let files = sample_files();
         let flat = flatten(&files, &HashSet::new());
         // Inside the Add row: buffer row 1, cols 1..3.
-        let (s, e) = flat_range_to_buffer(&flat, flat_offset(&flat, 3, 1), flat_offset(&flat, 3, 3)).unwrap();
+        let (s, e) =
+            flat_range_to_buffer(&flat, flat_offset(&flat, 3, 1), flat_offset(&flat, 3, 3))
+                .unwrap();
         assert_eq!((s.row, s.column), (1, 1));
         assert_eq!((e.row, e.column), (1, 3));
         // Range starting inside Del clamps forward to the Add row.
@@ -3505,7 +4464,12 @@ mod tests {
         assert_eq!((e.row, e.column), (1, 2));
         // Split pair space: the pair row maps straight to buffer row 1.
         let pairs = pair_split(&files, &flat);
-        let (s, e) = split_range_to_buffer(&pairs, split_offset(&pairs, 2, 0), split_offset(&pairs, 2, 4)).unwrap();
+        let (s, e) = split_range_to_buffer(
+            &pairs,
+            split_offset(&pairs, 2, 0),
+            split_offset(&pairs, 2, 4),
+        )
+        .unwrap();
         assert_eq!((s.row, s.column), (1, 0));
         assert_eq!((e.row, e.column), (1, 4));
     }
@@ -3522,12 +4486,11 @@ mod tests {
 
     #[test]
     fn find_cols_measure_char_cols() {
-        let q = rext_core::SearchQuery::text(
-            "beta",
-            rext_core::SearchOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(find_cols_in(&q, "beta BETA beta"), vec![(0, 4), (5, 9), (10, 14)]);
+        let q = rext_core::SearchQuery::text("beta", rext_core::SearchOptions::default()).unwrap();
+        assert_eq!(
+            find_cols_in(&q, "beta BETA beta"),
+            vec![(0, 4), (5, 9), (10, 14)]
+        );
         assert_eq!(byte_to_col("aéx", 1), 1);
         assert_eq!(byte_to_col("aéx", 3), 2);
     }

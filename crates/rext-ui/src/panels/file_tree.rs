@@ -1,10 +1,10 @@
 #![allow(non_snake_case)]
-use repose_core::prelude::*;
+use crate::session::SessionRef;
 use repose_core::modifier::PaddingValues;
+use repose_core::prelude::*;
 use repose_material::{Icon, material_symbols};
 use repose_ui::scroll::{ScrollArea, remember_scroll_state};
 use repose_ui::*;
-use crate::session::SessionRef;
 
 material_symbols! {
     folder: '\u{E2C7}',
@@ -86,9 +86,7 @@ pub fn FileTreePanel(session: SessionRef) -> View {
                 } else {
                     th.on_surface_variant
                 }),
-                Text(e.name.clone())
-                    .size(Sp(12.5))
-                    .color(th.on_surface),
+                Text(e.name.clone()).size(Sp(12.5)).color(th.on_surface),
             ))
         })
         .collect();

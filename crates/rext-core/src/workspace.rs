@@ -69,8 +69,13 @@ pub enum Cmd {
     Redo,
     Save,
     /// Click / programmatic caret.
-    SetCaret { point: Point, extend: bool },
-    ScrollBy { rows: isize },
+    SetCaret {
+        point: Point,
+        extend: bool,
+    },
+    ScrollBy {
+        rows: isize,
+    },
 }
 
 pub struct Workspace {
@@ -95,9 +100,15 @@ pub enum EditorTab {
     /// Single-file working diff (Zed SoloDiffView).
     Solo(PathBuf),
     /// Past commit (Zed CommitView). Optional file filter (Zed file_filter).
-    Commit { sha: String, file: Option<PathBuf> },
+    Commit {
+        sha: String,
+        file: Option<PathBuf>,
+    },
     /// Stash entry (Zed CommitView with stash index).
-    Stash { index: usize, file: Option<PathBuf> },
+    Stash {
+        index: usize,
+        file: Option<PathBuf>,
+    },
     /// Project search results (Zed ProjectSearchView).
     Search(String),
 }
@@ -105,12 +116,21 @@ pub enum EditorTab {
 impl EditorTab {
     pub fn title(&self, ws: &Workspace) -> String {
         match self {
-            EditorTab::File(id) => ws.buffers.get(id).map(|h| h.buffer.title()).unwrap_or_else(|| "untitled".into()),
+            EditorTab::File(id) => ws
+                .buffers
+                .get(id)
+                .map(|h| h.buffer.title())
+                .unwrap_or_else(|| "untitled".into()),
             EditorTab::Uncommitted => "Uncommitted Changes".into(),
             EditorTab::Staged => "Staged Changes".into(),
             EditorTab::Unstaged => "Unstaged Changes".into(),
-            EditorTab::Solo(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "diff".into()),
-            EditorTab::Commit { sha, .. } => format!("{}…", sha.chars().take(7).collect::<String>()),
+            EditorTab::Solo(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "diff".into()),
+            EditorTab::Commit { sha, .. } => {
+                format!("{}…", sha.chars().take(7).collect::<String>())
+            }
             EditorTab::Stash { index, .. } => format!("stash@{{{index}}}"),
             EditorTab::Search(q) => format!("Search: {q}"),
         }
@@ -169,7 +189,11 @@ impl Workspace {
         } else {
             self.buffers.insert(id, BufferHandle::new(buffer));
         }
-        self.active = self.tab_order.iter().position(|t| t.buffer_id() == Some(id)).unwrap_or(0);
+        self.active = self
+            .tab_order
+            .iter()
+            .position(|t| t.buffer_id() == Some(id))
+            .unwrap_or(0);
         id
     }
 
@@ -252,7 +276,9 @@ impl Workspace {
                     h.history.seal();
                     let point = clamp_point(&h.buffer, point);
                     if extend {
-                        h.selections.primary_mut().set_head(point, SelectionGoal::None);
+                        h.selections
+                            .primary_mut()
+                            .set_head(point, SelectionGoal::None);
                     } else {
                         h.selections
                             .replace_all(&h.buffer, vec![Selection::caret(point)]);
@@ -299,7 +325,9 @@ impl Workspace {
                     h.history.seal();
                     let point = clamp_point(&h.buffer, point);
                     if extend {
-                        h.selections.primary_mut().set_head(point, SelectionGoal::None);
+                        h.selections
+                            .primary_mut()
+                            .set_head(point, SelectionGoal::None);
                     } else {
                         h.selections
                             .replace_all(&h.buffer, vec![Selection::caret(point)]);
@@ -337,13 +365,8 @@ fn exec_on_handle(h: &mut BufferHandle, cmd: Cmd, extend: bool) -> bool {
                 }
                 h.history.begin("backspace", head);
                 let text = h.buffer.slice_chars(off - 1, off);
-                h.history.apply(
-                    &mut h.buffer,
-                    Edit::Delete {
-                        at: off - 1,
-                        text,
-                    },
-                );
+                h.history
+                    .apply(&mut h.buffer, Edit::Delete { at: off - 1, text });
                 let np = h.buffer.point_of(off - 1);
                 h.selections
                     .replace_all(&h.buffer, vec![Selection::caret(np)]);
@@ -379,7 +402,9 @@ fn exec_on_handle(h: &mut BufferHandle, cmd: Cmd, extend: bool) -> bool {
                 h.selections
                     .replace_all(&h.buffer, vec![Selection::caret(head)]);
                 let target = motion_target(h, &cmd, head);
-                h.selections.primary_mut().collapse_to(target, SelectionGoal::None);
+                h.selections
+                    .primary_mut()
+                    .collapse_to(target, SelectionGoal::None);
                 if matches!(cmd, MoveUp | MoveDown | MovePageUp(_) | MovePageDown(_)) {
                     // keep sticky goal
                 } else {
@@ -488,8 +513,7 @@ fn replace_sel(h: &mut BufferHandle, s: &str, label: &'static str) {
             continue;
         }
         let text = h.buffer.slice_chars(a, b);
-        h.history
-            .apply(&mut h.buffer, Edit::Delete { at: a, text });
+        h.history.apply(&mut h.buffer, Edit::Delete { at: a, text });
         caret_at = Some(a);
     }
     let base = caret_at.unwrap_or_else(|| h.buffer.offset_of(primary.head()));
@@ -541,8 +565,7 @@ fn expand_snippet(h: &mut BufferHandle, source: &str) {
     let (a, b) = primary.range_offsets(&h.buffer);
     if a != b {
         let text = h.buffer.slice_chars(a, b);
-        h.history
-            .apply(&mut h.buffer, Edit::Delete { at: a, text });
+        h.history.apply(&mut h.buffer, Edit::Delete { at: a, text });
     }
     let at = a.min(b);
     h.history.apply(
@@ -784,13 +807,22 @@ mod tests {
         // Re-open focuses instead of duplicating.
         ws.open_virtual(EditorTab::Uncommitted);
         assert_eq!(ws.tab_order.len(), 2);
-        ws.open_virtual(EditorTab::Commit { sha: "abc123".into(), file: None });
+        ws.open_virtual(EditorTab::Commit {
+            sha: "abc123".into(),
+            file: None,
+        });
         assert_eq!(ws.tab_order.len(), 3);
         // Closing a virtual tab keeps buffers; active tab is Commit.
         ws.select_tab(1);
         ws.close_tab(1);
         assert_eq!(ws.tab_order.len(), 2);
-        assert_eq!(ws.active_tab(), Some(&EditorTab::Commit { sha: "abc123".into(), file: None }));
+        assert_eq!(
+            ws.active_tab(),
+            Some(&EditorTab::Commit {
+                sha: "abc123".into(),
+                file: None
+            })
+        );
         assert!(ws.buffers.values().any(|h| h.buffer.line(0) == "hello"));
     }
 
@@ -907,10 +939,7 @@ mod tests {
             goal: crate::selection::SelectionGoal::None,
         };
         sels.replace_all(&buf, vec![range]);
-        sels.add(
-            &buf,
-            Selection::caret(Point { row: 0, column: 5 }),
-        );
+        sels.add(&buf, Selection::caret(Point { row: 0, column: 5 }));
         assert_eq!(sels.count(), 1);
     }
 

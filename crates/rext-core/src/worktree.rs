@@ -184,13 +184,14 @@ impl WorktreeWatcher {
         let events = Arc::new(Mutex::new(0usize));
         let events_cb = events.clone();
         let on_event = Arc::new(on_event);
-        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if res.is_ok() {
-                *events_cb.lock().unwrap() += 1;
-                let _ = tx.send(());
-                (on_event)();
-            }
-        })?;
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if res.is_ok() {
+                    *events_cb.lock().unwrap() += 1;
+                    let _ = tx.send(());
+                    (on_event)();
+                }
+            })?;
         use notify::Watcher;
         watcher.watch(root, notify::RecursiveMode::Recursive)?;
         Ok(Self {

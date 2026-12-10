@@ -214,7 +214,9 @@ impl LspManager {
         let mut by_buffer: HashMap<BufferId, Vec<DiagnosticEntry>> = HashMap::new();
         let mut pending = self.pending.lock().unwrap();
         for (path, diags) in pending.drain(..) {
-            let Some(snap) = lookup.values().find(|s| s.path.as_deref() == Some(path.as_path()))
+            let Some(snap) = lookup
+                .values()
+                .find(|s| s.path.as_deref() == Some(path.as_path()))
             else {
                 continue;
             };
@@ -345,8 +347,14 @@ fn spawn_server(
         .current_dir(root)
         .spawn()
         .map_err(|e| anyhow::anyhow!("spawn {}: {e}", cfg.command))?;
-    let stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
     let (tx, rx): (Sender<ToServer>, Receiver<ToServer>) = channel();
     let root_uri = path_to_uri(root).ok_or_else(|| anyhow::anyhow!("root to uri"))?;
     std::thread::Builder::new()
@@ -412,8 +420,7 @@ fn run_client(
             Some(lsp_server::Message::Response(resp)) => {
                 if resp.id == lsp_server::RequestId::from(id) && resp.error.is_none() {
                     let mut w = init_stdin.lock().unwrap();
-                    let _ =
-                        write_notification(&mut *w, "initialized", &serde_json::json!({}));
+                    let _ = write_notification(&mut *w, "initialized", &serde_json::json!({}));
                     initialized = true;
                     break;
                 }
@@ -433,11 +440,11 @@ fn run_client(
                 match read_message(&mut reader) {
                     Some(lsp_server::Message::Notification(notif)) => {
                         if notif.method == "textDocument/publishDiagnostics" {
-                            if let Ok(params) = notif.extract::<
-                                lsp_types::PublishDiagnosticsParams,
-                            >(
-                                "textDocument/publishDiagnostics"
-                            ) {
+                            if let Ok(params) = notif
+                                .extract::<lsp_types::PublishDiagnosticsParams>(
+                                    "textDocument/publishDiagnostics",
+                                )
+                            {
                                 if let Ok(path) = params.uri.to_file_path() {
                                     pending.lock().unwrap().push((path, params.diagnostics));
                                 }
@@ -480,13 +487,11 @@ fn run_client(
                                 uri: uri.clone(),
                                 version,
                             },
-                            content_changes: vec![
-                                lsp_types::TextDocumentContentChangeEvent {
-                                    range: None,
-                                    range_length: None,
-                                    text,
-                                },
-                            ],
+                            content_changes: vec![lsp_types::TextDocumentContentChangeEvent {
+                                range: None,
+                                range_length: None,
+                                text,
+                            }],
                         };
                         write_notification(
                             &mut *w,
@@ -497,9 +502,7 @@ fn run_client(
                     }
                     ToServer::Save(uri) => {
                         let params = lsp_types::DidSaveTextDocumentParams {
-                            text_document: lsp_types::TextDocumentIdentifier {
-                                uri: uri.clone(),
-                            },
+                            text_document: lsp_types::TextDocumentIdentifier { uri: uri.clone() },
                             text: None,
                         };
                         write_notification(
@@ -510,9 +513,9 @@ fn run_client(
                         .is_err()
                     }
                     ToServer::Shutdown => {
-                        let _ = write_request(&mut *w, next_id, "shutdown", &serde_json::json!(null));
                         let _ =
-                            write_notification(&mut *w, "exit", &serde_json::json!(null));
+                            write_request(&mut *w, next_id, "shutdown", &serde_json::json!(null));
+                        let _ = write_notification(&mut *w, "exit", &serde_json::json!(null));
                         true
                     }
                 };
@@ -607,7 +610,8 @@ mod tests {
         )
         .unwrap();
         let mut mgr = LspManager::new();
-        mgr.ensure_server("rust", &dir).expect("spawn rust-analyzer");
+        mgr.ensure_server("rust", &dir)
+            .expect("spawn rust-analyzer");
         let path = dir.join("src/main.rs");
         let uri = path_to_uri(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -634,7 +638,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let diags = got.expect("rust-analyzer should publish diagnostics for type error");
         assert!(
-            diags.iter().any(|d| d.message.contains("mismatch") || d.message.contains("expected")),
+            diags
+                .iter()
+                .any(|d| d.message.contains("mismatch") || d.message.contains("expected")),
             "unexpected diagnostics: {diags:?}"
         );
     }
@@ -642,9 +648,21 @@ mod tests {
     #[test]
     fn lsp_position_utf16() {
         let buf = Buffer::from_str("héllo\nworld\n");
-        let p = position_to_point(&buf, lsp_types::Position { line: 0, character: 2 });
+        let p = position_to_point(
+            &buf,
+            lsp_types::Position {
+                line: 0,
+                character: 2,
+            },
+        );
         assert_eq!(p, Point { row: 0, column: 2 });
-        let p = position_to_point(&buf, lsp_types::Position { line: 5, character: 99 });
+        let p = position_to_point(
+            &buf,
+            lsp_types::Position {
+                line: 5,
+                character: 99,
+            },
+        );
         assert_eq!(p.row, 2);
     }
 
@@ -653,8 +671,14 @@ mod tests {
         let buf = Buffer::from_str("fn main() {}\n");
         let d = lsp_types::Diagnostic {
             range: lsp_types::Range {
-                start: lsp_types::Position { line: 0, character: 0 },
-                end: lsp_types::Position { line: 0, character: 2 },
+                start: lsp_types::Position {
+                    line: 0,
+                    character: 0,
+                },
+                end: lsp_types::Position {
+                    line: 0,
+                    character: 2,
+                },
             },
             severity: Some(lsp_types::DiagnosticSeverity::ERROR),
             code: None,
@@ -681,8 +705,14 @@ mod tests {
             &buf,
             &lsp_types::Diagnostic {
                 range: lsp_types::Range {
-                    start: lsp_types::Position { line: 0, character: 0 },
-                    end: lsp_types::Position { line: 0, character: 2 },
+                    start: lsp_types::Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    end: lsp_types::Position {
+                        line: 0,
+                        character: 2,
+                    },
                 },
                 severity: Some(lsp_types::DiagnosticSeverity::WARNING),
                 code: None,
@@ -701,8 +731,14 @@ mod tests {
             PathBuf::from("/tmp/x.rs"),
             vec![lsp_types::Diagnostic {
                 range: lsp_types::Range {
-                    start: lsp_types::Position { line: 0, character: 3 },
-                    end: lsp_types::Position { line: 0, character: 5 },
+                    start: lsp_types::Position {
+                        line: 0,
+                        character: 3,
+                    },
+                    end: lsp_types::Position {
+                        line: 0,
+                        character: 5,
+                    },
                 },
                 severity: Some(lsp_types::DiagnosticSeverity::ERROR),
                 code: None,

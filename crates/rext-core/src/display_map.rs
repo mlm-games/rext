@@ -109,11 +109,7 @@ impl DisplayMap {
             None => 1,
             Some(w) => {
                 let width = self.row_width_cols(buf, row);
-                if width == 0 {
-                    1
-                } else {
-                    width.div_ceil(w)
-                }
+                if width == 0 { 1 } else { width.div_ceil(w) }
             }
         }
     }

@@ -1,11 +1,11 @@
 #![allow(non_snake_case)]
 
+use crate::session::SessionRef;
 use repose_core::prelude::*;
 use repose_material::{Icon, material_symbols};
 use repose_ui::scroll::{ScrollArea, remember_scroll_state};
 use repose_ui::*;
 use rext_core::{Diagnostic, DiagnosticEntry, Point, Severity};
-use crate::session::SessionRef;
 
 material_symbols! {
     error: '\u{E000}',
@@ -49,9 +49,7 @@ pub fn ProblemsPanel(session: SessionRef) -> View {
             .gap(Dp(8.0))
             .align_items(AlignItems::CENTER))
         .child((
-            Icon(Symbols::check_circle)
-                .size(Sp(16.0))
-                .color(th.primary),
+            Icon(Symbols::check_circle).size(Sp(16.0)).color(th.primary),
             Text("No problems detected.".to_string())
                 .size(Sp(12.5))
                 .color(th.on_surface_variant),
@@ -94,9 +92,11 @@ pub fn ProblemsPanel(session: SessionRef) -> View {
         )
     };
 
-    Column(Modifier::new()
-        .fill_max_size()
-        .background(th.surface_container_low))
+    Column(
+        Modifier::new()
+            .fill_max_size()
+            .background(th.surface_container_low),
+    )
     .child((header, body))
 }
 
@@ -108,10 +108,7 @@ pub struct ProblemItem {
     pub target: Option<(rext_core::BufferId, Point)>,
 }
 
-pub fn lint_buffer(
-    id: rext_core::BufferId,
-    buf: &rext_core::Buffer,
-) -> Vec<DiagnosticEntry> {
+pub fn lint_buffer(id: rext_core::BufferId, buf: &rext_core::Buffer) -> Vec<DiagnosticEntry> {
     let mut out = Vec::new();
     let title_unsaved = buf.path().is_none();
     if title_unsaved {
@@ -131,7 +128,10 @@ pub fn lint_buffer(
         let n_chars = line.chars().count();
         if n_chars > 120 {
             out.push(DiagnosticEntry::new(
-                Point { row, column: 120 }..Point { row, column: n_chars },
+                Point { row, column: 120 }..Point {
+                    row,
+                    column: n_chars,
+                },
                 Diagnostic {
                     source: Some("rext-lint".into()),
                     severity: Severity::Warning,
@@ -142,7 +142,13 @@ pub fn lint_buffer(
         }
         if line.ends_with(' ') || line.ends_with('\t') {
             out.push(DiagnosticEntry::new(
-                Point { row, column: n_chars.saturating_sub(1) }..Point { row, column: n_chars },
+                Point {
+                    row,
+                    column: n_chars.saturating_sub(1),
+                }..Point {
+                    row,
+                    column: n_chars,
+                },
                 Diagnostic {
                     source: Some("rext-lint".into()),
                     severity: Severity::Warning,

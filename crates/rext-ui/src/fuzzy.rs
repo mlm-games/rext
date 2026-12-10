@@ -79,7 +79,11 @@ pub fn match_strings(
             });
         }
     }
-    out.sort_by(|a, b| b.score.cmp(&a.score).then(a.candidate_id.cmp(&b.candidate_id)));
+    out.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then(a.candidate_id.cmp(&b.candidate_id))
+    });
     out
 }
 

@@ -28,9 +28,7 @@ pub fn FindBar(session: SessionRef) -> View {
     let th = theme();
     let q = session.find_query.get().clone();
 
-    let tf = remember_with_key("rext:find_tf", || {
-        RefCell::new(TextFieldState::new())
-    });
+    let tf = remember_with_key("rext:find_tf", || RefCell::new(TextFieldState::new()));
     if tf.borrow().text != q {
         tf.borrow_mut().text = q.clone();
     }
@@ -104,38 +102,32 @@ pub fn FindBar(session: SessionRef) -> View {
                 ..Default::default()
             },
         ),
-        Text(count_text)
-            .size(Sp(11.0))
-            .color(th.on_surface_variant),
+        Text(count_text).size(Sp(11.0)).color(th.on_surface_variant),
         Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
             find_chip(s_case, "Aa", case_on),
             find_chip(s_word, "W", word_on),
             find_chip(s_regex, ".*", regex_on),
             replace_toggle(s_replace_toggle, replace_on),
         )),
-        Box(Modifier::new()
-            .size(Dp(22.0), Dp(22.0))
-            .on_click(move || {
-                s_prev.find_match_idx.update(|v| {
-                    let (n, _) = find_matches(&s_prev);
-                    *v = if n == 0 { 0 } else { (*v + n - 1) % n };
-                });
-                jump_to_match(&s_prev);
-            }))
+        Box(Modifier::new().size(Dp(22.0), Dp(22.0)).on_click(move || {
+            s_prev.find_match_idx.update(|v| {
+                let (n, _) = find_matches(&s_prev);
+                *v = if n == 0 { 0 } else { (*v + n - 1) % n };
+            });
+            jump_to_match(&s_prev);
+        }))
         .child(
             Icon(Symbols::keyboard_arrow_up)
                 .size(Sp(15.0))
                 .color(th.on_surface_variant),
         ),
-        Box(Modifier::new()
-            .size(Dp(22.0), Dp(22.0))
-            .on_click(move || {
-                s_next.find_match_idx.update(|v| {
-                    let (n, _) = find_matches(&s_next);
-                    *v = if n == 0 { 0 } else { (*v + 1) % n };
-                });
-                jump_to_match(&s_next);
-            }))
+        Box(Modifier::new().size(Dp(22.0), Dp(22.0)).on_click(move || {
+            s_next.find_match_idx.update(|v| {
+                let (n, _) = find_matches(&s_next);
+                *v = if n == 0 { 0 } else { (*v + 1) % n };
+            });
+            jump_to_match(&s_next);
+        }))
         .child(
             Icon(Symbols::keyboard_arrow_down)
                 .size(Sp(15.0))
@@ -174,21 +166,17 @@ pub fn FindBar(session: SessionRef) -> View {
                     ..Default::default()
                 },
             ),
-            Box(Modifier::new()
-                .size(Dp(22.0), Dp(22.0))
-                .on_click(move || {
-                    find_replace_next(&s_rep_next_btn);
-                }))
+            Box(Modifier::new().size(Dp(22.0), Dp(22.0)).on_click(move || {
+                find_replace_next(&s_rep_next_btn);
+            }))
             .child(
                 Icon(Symbols::replace_next)
                     .size(Sp(15.0))
                     .color(th.on_surface_variant),
             ),
-            Box(Modifier::new()
-                .size(Dp(22.0), Dp(22.0))
-                .on_click(move || {
-                    find_replace_all(&s_rep_all);
-                }))
+            Box(Modifier::new().size(Dp(22.0), Dp(22.0)).on_click(move || {
+                find_replace_all(&s_rep_all);
+            }))
             .child(
                 Icon(Symbols::replace_all)
                     .size(Sp(15.0))
@@ -247,9 +235,7 @@ pub fn FindBar(session: SessionRef) -> View {
                 false
             }
         }))
-    .child(
-        Column(Modifier::new().fill_max_width().gap(Dp(6.0))).child((query_row, replace_row)),
-    )
+    .child(Column(Modifier::new().fill_max_width().gap(Dp(6.0))).child((query_row, replace_row)))
 }
 
 pub fn find_matches(session: &SessionRef) -> (usize, Vec<(usize, usize, usize)>) {
@@ -285,7 +271,12 @@ pub fn find_matches(session: &SessionRef) -> (usize, Vec<(usize, usize, usize)>)
         let line = h.buffer.line(row);
         for r in query.find_in_line(&line) {
             // Convert byte range to char cols.
-            let to_col = |b: usize| line.as_bytes()[..b.min(line.len())].iter().filter(|&&c| (c & 0xC0) != 0x80).count();
+            let to_col = |b: usize| {
+                line.as_bytes()[..b.min(line.len())]
+                    .iter()
+                    .filter(|&&c| (c & 0xC0) != 0x80)
+                    .count()
+            };
             out.push((row, to_col(r.start), to_col(r.end)));
         }
     }
@@ -305,18 +296,16 @@ fn find_chip(session: SessionRef, label: &str, on: bool) -> View {
             Color::TRANSPARENT
         })
         .border(Dp(1.0), th.outline_variant, Dp(4.0))
-        .on_click(move || {
-            match kind.as_str() {
-                "Aa" => s.find_case.update(|v| *v = !*v),
-                ".*" => s.find_regex.update(|v| *v = !*v),
-                _ => s.find_word.update(|v| *v = !*v),
-            }
+        .on_click(move || match kind.as_str() {
+            "Aa" => s.find_case.update(|v| *v = !*v),
+            ".*" => s.find_regex.update(|v| *v = !*v),
+            _ => s.find_word.update(|v| *v = !*v),
         }))
-    .child(
-        Text(label.to_string())
-            .size(Sp(10.0))
-            .color(if on { th.on_surface } else { th.on_surface_variant }),
-    )
+    .child(Text(label.to_string()).size(Sp(10.0)).color(if on {
+        th.on_surface
+    } else {
+        th.on_surface_variant
+    }))
 }
 
 /// Zed ToggleReplace button (ctrl-h): selected state while the replace
@@ -337,11 +326,11 @@ fn replace_toggle(session: SessionRef, on: bool) -> View {
             s.find_replace_open.update(|v| *v = !*v);
             s.bump();
         }))
-    .child(
-        Icon(Symbols::replace)
-            .size(Sp(14.0))
-            .color(if on { th.on_surface } else { th.on_surface_variant }),
-    )
+    .child(Icon(Symbols::replace).size(Sp(14.0)).color(if on {
+        th.on_surface
+    } else {
+        th.on_surface_variant
+    }))
 }
 
 fn jump_to_match(session: &SessionRef) {
@@ -384,8 +373,14 @@ fn select_all_find_matches(session: &SessionRef) {
     };
     let mut sels = Vec::new();
     for (row, sc, ec) in &matches {
-        let s = Point { row: *row, column: *sc };
-        let e = Point { row: *row, column: *ec };
+        let s = Point {
+            row: *row,
+            column: *sc,
+        };
+        let e = Point {
+            row: *row,
+            column: *ec,
+        };
         let mut sel = rext_core::Selection::caret(s);
         sel.set_head(e, rext_core::SelectionGoal::None);
         sels.push(sel);
@@ -430,8 +425,10 @@ pub fn find_replace_next(session: &SessionRef) {
     let caret = h.head();
     h.history.begin("replace", caret);
     let old = h.buffer.slice_chars(s, e);
-    h.history.apply(&mut h.buffer, Edit::Delete { at: s, text: old });
-    h.history.apply(&mut h.buffer, Edit::Insert { at: s, text: rep });
+    h.history
+        .apply(&mut h.buffer, Edit::Delete { at: s, text: old });
+    h.history
+        .apply(&mut h.buffer, Edit::Insert { at: s, text: rep });
     h.history.commit(caret);
     drop(ws);
     session.refresh_diffs();
@@ -466,7 +463,10 @@ pub fn find_replace_all(session: &SessionRef) {
         let Some(rep) = query.replacement_for(&line, hit, &replacement) else {
             continue;
         };
-        let line_start = h.buffer.offset_of(Point { row: *row, column: 0 });
+        let line_start = h.buffer.offset_of(Point {
+            row: *row,
+            column: 0,
+        });
         edits.push((line_start + sc, line_start + ec, rep));
     }
     if edits.is_empty() {
@@ -477,8 +477,15 @@ pub fn find_replace_all(session: &SessionRef) {
     h.history.begin("replace", caret);
     for (s, e, rep) in &edits {
         let old = h.buffer.slice_chars(*s, *e);
-        h.history.apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
-        h.history.apply(&mut h.buffer, Edit::Insert { at: *s, text: rep.clone() });
+        h.history
+            .apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
+        h.history.apply(
+            &mut h.buffer,
+            Edit::Insert {
+                at: *s,
+                text: rep.clone(),
+            },
+        );
     }
     h.history.commit(caret);
     let count = edits.len();
@@ -590,7 +597,9 @@ fn diff_jump_current(session: &SessionRef) -> bool {
 }
 
 /// (DiffTarget, only) for the active tab when it is a diff tab.
-fn diff_target_of(session: &SessionRef) -> Option<(super::split_diff::DiffTarget, Option<std::path::PathBuf>)> {
+fn diff_target_of(
+    session: &SessionRef,
+) -> Option<(super::split_diff::DiffTarget, Option<std::path::PathBuf>)> {
     use super::split_diff::DiffTarget;
     let tab = session.ws.borrow().active_tab().cloned()?;
     match tab {

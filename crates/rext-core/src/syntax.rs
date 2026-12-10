@@ -75,18 +75,27 @@ pub struct SyntaxRegistry {
 impl SyntaxRegistry {
     pub fn new() -> Self {
         let mut languages = HashMap::new();
-        languages.insert("rust", Language {
-            config: rust_config(),
-            ts_language: tree_sitter_rust::LANGUAGE.into(),
-        });
-        languages.insert("json", Language {
-            config: json_config(),
-            ts_language: tree_sitter_json::LANGUAGE.into(),
-        });
-        languages.insert("python", Language {
-            config: python_config(),
-            ts_language: tree_sitter_python::LANGUAGE.into(),
-        });
+        languages.insert(
+            "rust",
+            Language {
+                config: rust_config(),
+                ts_language: tree_sitter_rust::LANGUAGE.into(),
+            },
+        );
+        languages.insert(
+            "json",
+            Language {
+                config: json_config(),
+                ts_language: tree_sitter_json::LANGUAGE.into(),
+            },
+        );
+        languages.insert(
+            "python",
+            Language {
+                config: python_config(),
+                ts_language: tree_sitter_python::LANGUAGE.into(),
+            },
+        );
         Self {
             languages,
             highlighter: Mutex::new(Highlighter::new()),
@@ -168,8 +177,7 @@ impl SyntaxRegistry {
         };
         let mut out = Vec::new();
         let mut seen: Vec<usize> = Vec::new();
-        let mut stack: Vec<(tree_sitter::Node, usize)> =
-            vec![(tree.root_node(), 0)];
+        let mut stack: Vec<(tree_sitter::Node, usize)> = vec![(tree.root_node(), 0)];
         while let Some((node, depth)) = stack.pop() {
             // Record this node's pair once (paired_brackets sees through
             // one wrapper level, same as the caret lookup).
@@ -198,23 +206,15 @@ impl SyntaxRegistry {
         out
     }
 
-    pub fn highlight(
-        &self,
-        lang: &str,
-        text: &str,
-    ) -> Vec<(Range<usize>, Scope)> {
+    pub fn highlight(&self, lang: &str, text: &str) -> Vec<(Range<usize>, Scope)> {
         let Some(language) = self.languages.get(lang) else {
             return Vec::new();
         };
         let Ok(mut highlighter) = self.highlighter.lock() else {
             return Vec::new();
         };
-        let Ok(events) = highlighter.highlight(
-            &language.config,
-            text.as_bytes(),
-            None,
-            |_| None,
-        ) else {
+        let Ok(events) = highlighter.highlight(&language.config, text.as_bytes(), None, |_| None)
+        else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -346,7 +346,9 @@ mod tests {
         let reg = SyntaxRegistry::new();
         let spans = reg.highlight("rust", "fn main() {\n    let x = \"hi\"; // c\n}\n");
         let has = |scope: Scope, text: &str, src: &str| {
-            spans.iter().any(|(r, s)| *s == scope && &src[r.clone()] == text)
+            spans
+                .iter()
+                .any(|(r, s)| *s == scope && &src[r.clone()] == text)
         };
         let src = "fn main() {\n    let x = \"hi\"; // c\n}\n";
         assert!(has(Scope::Keyword, "fn", src));
@@ -371,7 +373,8 @@ mod tests {
     }
 
     #[test]
-    fn enclosing_brackets_nested() {        let reg = SyntaxRegistry::new();
+    fn enclosing_brackets_nested() {
+        let reg = SyntaxRegistry::new();
         let src = "fn f() {\n    foo(bar(1));\n}\n";
         let off = src.find("bar").unwrap() + 1;
         let pair = reg.enclosing_brackets("rust", src, off);
@@ -409,7 +412,9 @@ mod tests {
             .map(|(o, c, d)| (src[o.clone()].to_string(), src[c.clone()].to_string(), *d))
             .collect();
         assert!(
-            texts.iter().any(|(o, c, d)| o == "{" && c == "}" && *d == 0),
+            texts
+                .iter()
+                .any(|(o, c, d)| o == "{" && c == "}" && *d == 0),
             "fn body braces at depth 0: {texts:?}"
         );
         let paren_depths: Vec<usize> = texts
@@ -417,10 +422,23 @@ mod tests {
             .filter(|(o, c, _)| o == "(" && c == ")")
             .map(|(_, _, d)| *d)
             .collect();
-        assert_eq!(paren_depths.len(), 3, "fn + two call paren pairs: {texts:?}");
-        assert!(paren_depths.contains(&0), "fn declarator at depth 0: {texts:?}");
-        assert!(paren_depths.contains(&1), "outer call at depth 1: {texts:?}");
-        assert!(paren_depths.contains(&2), "inner call at depth 2: {texts:?}");
+        assert_eq!(
+            paren_depths.len(),
+            3,
+            "fn + two call paren pairs: {texts:?}"
+        );
+        assert!(
+            paren_depths.contains(&0),
+            "fn declarator at depth 0: {texts:?}"
+        );
+        assert!(
+            paren_depths.contains(&1),
+            "outer call at depth 1: {texts:?}"
+        );
+        assert!(
+            paren_depths.contains(&2),
+            "inner call at depth 2: {texts:?}"
+        );
         let mut opens: Vec<usize> = pairs.iter().map(|(o, _, _)| o.start).collect();
         opens.sort();
         opens.dedup();
@@ -433,7 +451,9 @@ mod tests {
         let src = "import os\n\ndef greet(name):\n    # hi\n    return f\"hi {name}\"\n";
         let spans = reg.highlight("python", src);
         let has = |scope: Scope, text: &str| {
-            spans.iter().any(|(r, s)| *s == scope && &src[r.clone()] == text)
+            spans
+                .iter()
+                .any(|(r, s)| *s == scope && &src[r.clone()] == text)
         };
         assert!(has(Scope::Keyword, "import"));
         assert!(has(Scope::Keyword, "def"));

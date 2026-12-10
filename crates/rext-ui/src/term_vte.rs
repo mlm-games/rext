@@ -74,13 +74,7 @@ impl vte::Perform for GridPerform {
         }
     }
 
-    fn hook(
-        &mut self,
-        _params: &vte::Params,
-        _intermediates: &[u8],
-        _ignore: bool,
-        _action: char,
-    ) {
+    fn hook(&mut self, _params: &vte::Params, _intermediates: &[u8], _ignore: bool, _action: char) {
     }
     fn put(&mut self, _byte: u8) {}
     fn unhook(&mut self) {}
@@ -104,7 +98,10 @@ impl vte::Perform for GridPerform {
         _ignore: bool,
         action: char,
     ) {
-        let p: Vec<u16> = params.iter().map(|s| s.first().copied().unwrap_or(0)).collect();
+        let p: Vec<u16> = params
+            .iter()
+            .map(|s| s.first().copied().unwrap_or(0))
+            .collect();
         let get = |i: usize, dflt: u16| p.get(i).copied().unwrap_or(dflt);
         let Ok(mut g) = self.grid.lock() else {
             return;

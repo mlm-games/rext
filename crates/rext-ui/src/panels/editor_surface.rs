@@ -6,10 +6,10 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use rext_core::{Cmd, DisplayPoint, Point};
 use repose_canvas::{Canvas, DrawScope};
 use repose_core::prelude::*;
 use repose_ui::*;
+use rext_core::{Cmd, DisplayPoint, Point};
 
 use crate::chrome::{layout::*, zed_chrome};
 use crate::keymap::{self, AppAction};
@@ -59,10 +59,10 @@ pub fn EditorSurface(session: SessionRef) -> View {
             }
         }
     }
-    let dragging: Rc<Cell<bool>> =
-        remember_with_key("rext:ed_drag", || Cell::new(false));
-    let metrics: Rc<RefCell<LineMetricsCache>> =
-        remember_with_key("rext:ed_metrics", || RefCell::new(LineMetricsCache::default()));
+    let dragging: Rc<Cell<bool>> = remember_with_key("rext:ed_drag", || Cell::new(false));
+    let metrics: Rc<RefCell<LineMetricsCache>> = remember_with_key("rext:ed_metrics", || {
+        RefCell::new(LineMetricsCache::default())
+    });
 
     let gutter_w = {
         let ws = session.ws.borrow();
@@ -103,13 +103,7 @@ pub fn EditorSurface(session: SessionRef) -> View {
         let base_col = segs.get(wrap_idx).map(|(s, _)| *s).unwrap_or(0);
         let segment = h.display.display_segment(&h.buffer, row, wrap_idx);
         let mut cache = metrics_hit.borrow_mut();
-        let m = cache.metrics_seg(
-            h.buffer.version(),
-            row,
-            wrap_idx,
-            &segment,
-            FONT_PX,
-        );
+        let m = cache.metrics_seg(h.buffer.version(), row, wrap_idx, &segment, FONT_PX);
         let local_x = (x - gutter_w - TEXT_PAD).max(0.0);
         let dcol = base_col + LineMetricsCache::col_for_x(m, local_x);
         h.display.display_to_point(
@@ -397,12 +391,7 @@ fn paint(
     let primary = ed.selections.primary();
     let caret = primary.head();
     let caret_dp = ed.display.point_to_display(buf, caret);
-    let caret_rows: Vec<usize> = ed
-        .selections
-        .all()
-        .iter()
-        .map(|s| s.head().row)
-        .collect();
+    let caret_rows: Vec<usize> = ed.selections.all().iter().map(|s| s.head().row).collect();
 
     let (find_matches, find_active) = if *session.find_open.get() {
         let (_, m) = crate::panels::find_bar::find_matches(session);
@@ -462,7 +451,13 @@ fn paint(
                     if col % tab_w == 0 {
                         let dcol = ed
                             .display
-                            .point_to_display(buf, Point { row, column: col.min(buf.line_len(row)) })
+                            .point_to_display(
+                                buf,
+                                Point {
+                                    row,
+                                    column: col.min(buf.line_len(row)),
+                                },
+                            )
                             .column;
                         let dx = text_x + LineMetricsCache::x_for_col(m, dcol);
                         let active = caret.row == row
@@ -519,8 +514,17 @@ fn paint(
                     continue;
                 }
                 // Clip the match span to this segment.
-                let c0 = if dp0.row == drow { dp0.column } else { seg_start }.max(seg_start);
-                let c1 = if dp1.row == drow { dp1.column } else { seg_start + display.chars().count().max(1) };
+                let c0 = if dp0.row == drow {
+                    dp0.column
+                } else {
+                    seg_start
+                }
+                .max(seg_start);
+                let c1 = if dp1.row == drow {
+                    dp1.column
+                } else {
+                    seg_start + display.chars().count().max(1)
+                };
                 if c1 <= seg_start || c0 < seg_start {
                     continue;
                 }
@@ -679,7 +683,9 @@ fn paint(
         );
     }
 
-    paint_matching_brackets(scope, session, buf, ed, text_x, first, last_d, cache, chrome);
+    paint_matching_brackets(
+        scope, session, buf, ed, text_x, first, last_d, cache, chrome,
+    );
 
     scope.draw_rect(
         Rect {
@@ -730,7 +736,10 @@ fn paint_spans_seg(
         .active()
         .and_then(|h| h.buffer.path())
         .and_then(|p| session.syntax.language_for_path(p));
-    let full_text: String = (0..buf.len_lines()).map(|r| buf.line(r)).collect::<Vec<_>>().join("\n");
+    let full_text: String = (0..buf.len_lines())
+        .map(|r| buf.line(r))
+        .collect::<Vec<_>>()
+        .join("\n");
     let spans = session.highlight_spans(id, buf.version(), lang, &full_text);
     let byte_to_char: Vec<usize> = {
         let mut map = vec![0usize; full_text.len() + 1];
@@ -770,7 +779,10 @@ fn paint_spans_seg(
         let d0 = ed_display_col(buf, row, cs).clamp(seg_start, seg_end);
         let d1 = ed_display_col(buf, row, ce).clamp(seg_start, seg_end);
         if d0 < d1 {
-            pieces.push((d0 - seg_start..d1 - seg_start, scope_color(chrome, *hl_scope)));
+            pieces.push((
+                d0 - seg_start..d1 - seg_start,
+                scope_color(chrome, *hl_scope),
+            ));
         }
     }
     pieces.sort_by_key(|(r, _)| r.start);
@@ -809,7 +821,10 @@ fn paint_spans_seg(
     if pieces.is_empty() && rainbow.is_empty() {
         scope.draw_text_with_family(
             segment,
-            Vec2 { x: text_x, y: baseline_y },
+            Vec2 {
+                x: text_x,
+                y: baseline_y,
+            },
             chrome.text,
             Px(FONT_PX),
             CODE_FAMILY,
@@ -830,7 +845,10 @@ fn paint_spans_seg(
         let x0 = text_x + LineMetricsCache::x_for_col(m, cs);
         scope.draw_text_with_family(
             text,
-            Vec2 { x: x0, y: baseline_y },
+            Vec2 {
+                x: x0,
+                y: baseline_y,
+            },
             color,
             Px(FONT_PX),
             CODE_FAMILY,
@@ -933,9 +951,7 @@ fn paint_matching_brackets(
     if !adjacent {
         return;
     }
-    let byte_to_char = |b: usize| {
-        full_text[..b.min(full_text.len())].chars().count()
-    };
+    let byte_to_char = |b: usize| full_text[..b.min(full_text.len())].chars().count();
     for byte_range in [open, close] {
         let s = byte_to_char(byte_range.start);
         let e = byte_to_char(byte_range.end);

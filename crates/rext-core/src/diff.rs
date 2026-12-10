@@ -28,13 +28,10 @@ impl BufferDiff {
         self.hunks.is_empty()
     }
 
-    pub fn hunks_intersecting_rows(
-        &self,
-        rows: Range<usize>,
-    ) -> impl Iterator<Item = &DiffHunk> {
-        self.hunks.iter().filter(move |h| {
-            h.buffer_rows.start < rows.end && h.buffer_rows.end > rows.start
-        })
+    pub fn hunks_intersecting_rows(&self, rows: Range<usize>) -> impl Iterator<Item = &DiffHunk> {
+        self.hunks
+            .iter()
+            .filter(move |h| h.buffer_rows.start < rows.end && h.buffer_rows.end > rows.start)
     }
 
     pub fn changed_row_counts(&self) -> (usize, usize) {
@@ -257,7 +254,10 @@ mod tests {
 /// tokenize into word/punct/space runs, diff with the same imara engine,
 /// return (base char ranges, work char ranges). Gated like Zed: both sides
 /// non-empty, <=512 bytes, <=8 lines each.
-pub fn word_ranges(base: &str, work: &str) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
+pub fn word_ranges(
+    base: &str,
+    work: &str,
+) -> (Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>) {
     use imara_diff::{Algorithm, Diff, InternedInput};
     const MAX_LEN: usize = 512;
     const MAX_LINES: usize = 8;

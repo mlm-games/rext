@@ -26,6 +26,5 @@ pub fn app(_s: &mut Scheduler, _rc: &RenderContext) -> View {
     let _rev = session.rev.with(|r| *r);
 
     let th = theme();
-    Box(Modifier::new().fill_max_size().background(th.background))
-        .child(EditorShell(session))
+    Box(Modifier::new().fill_max_size().background(th.background)).child(EditorShell(session))
 }

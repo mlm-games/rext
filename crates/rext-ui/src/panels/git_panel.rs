@@ -25,7 +25,9 @@ use repose_ui::textfield::{BasicTextField, TextFieldConfig, TextFieldState};
 use repose_ui::*;
 
 use crate::session::{GitGroup, GitSection, GitSort, SessionRef};
-use crate::symbols::{CompactIconActionWithKey, MutedIcon, Symbols, labeled_toggle, tip_box, tip_box_mod};
+use crate::symbols::{
+    CompactIconActionWithKey, MutedIcon, Symbols, labeled_toggle, tip_box, tip_box_mod,
+};
 
 #[derive(Clone)]
 struct Row {
@@ -53,7 +55,11 @@ fn section_title(s: GitSection) -> &'static str {
 
 fn all_sections(group: GitGroup) -> Vec<GitSection> {
     match group {
-        GitGroup::Staging => vec![GitSection::Conflict, GitSection::Staged, GitSection::Unstaged],
+        GitGroup::Staging => vec![
+            GitSection::Conflict,
+            GitSection::Staged,
+            GitSection::Unstaged,
+        ],
         _ => vec![GitSection::Conflict, GitSection::Tracked, GitSection::New],
     }
 }
@@ -92,11 +98,7 @@ fn status_letter(entry: &rext_core::git::GitEntry) -> &'static str {
     }
 }
 
-fn in_section(
-    e: &rext_core::git::GitEntry,
-    s: GitSection,
-    group: GitGroup,
-) -> bool {
+fn in_section(e: &rext_core::git::GitEntry, s: GitSection, group: GitGroup) -> bool {
     let conflicted = e.status.is_conflicted();
     if s == GitSection::Conflict {
         return conflicted;
@@ -142,7 +144,11 @@ fn build_rows(session: &SessionRef) -> Vec<Row> {
             .filter(|e| in_section(e, section, group))
             .filter(|e| {
                 filter.is_empty()
-                    || e.path.display().to_string().to_lowercase().contains(&filter)
+                    || e.path
+                        .display()
+                        .to_string()
+                        .to_lowercase()
+                        .contains(&filter)
             })
             .collect();
         // Partially-staged files appear in both Staged and Unstaged (Lathe).
@@ -159,12 +165,18 @@ fn build_rows(session: &SessionRef) -> Vec<Row> {
             if group == GitGroup::Staging
                 && matches!(section, GitSection::Staged | GitSection::Unstaged)
             {
-                rows.push(Row { kind: RowKind::Header(section) });
-                rows.push(Row { kind: RowKind::Empty(section) });
+                rows.push(Row {
+                    kind: RowKind::Header(section),
+                });
+                rows.push(Row {
+                    kind: RowKind::Empty(section),
+                });
             }
             continue;
         }
-        rows.push(Row { kind: RowKind::Header(section) });
+        rows.push(Row {
+            kind: RowKind::Header(section),
+        });
         if collapsed.contains(&section) {
             continue;
         }
@@ -177,21 +189,35 @@ fn build_rows(session: &SessionRef) -> Vec<Row> {
             dirs.sort();
             dirs.dedup();
             for d in dirs {
-                rows.push(Row { kind: RowKind::DirHeader(d.clone(), 0) });
-                for f in files.iter().filter(|e| e.path.parent() == Some(d.as_path())) {
-                    rows.push(Row { kind: RowKind::File(f.path.clone()) });
+                rows.push(Row {
+                    kind: RowKind::DirHeader(d.clone(), 0),
+                });
+                for f in files
+                    .iter()
+                    .filter(|e| e.path.parent() == Some(d.as_path()))
+                {
+                    rows.push(Row {
+                        kind: RowKind::File(f.path.clone()),
+                    });
                     push_hunks(&mut rows, &expanded, &f.path, session);
                 }
             }
             for f in files.iter().filter(|e| {
-                e.path.parent().map(|p| p.as_os_str().is_empty()).unwrap_or(true)
+                e.path
+                    .parent()
+                    .map(|p| p.as_os_str().is_empty())
+                    .unwrap_or(true)
             }) {
-                rows.push(Row { kind: RowKind::File(f.path.clone()) });
+                rows.push(Row {
+                    kind: RowKind::File(f.path.clone()),
+                });
                 push_hunks(&mut rows, &expanded, &f.path, session);
             }
         } else {
             for f in files {
-                rows.push(Row { kind: RowKind::File(f.path.clone()) });
+                rows.push(Row {
+                    kind: RowKind::File(f.path.clone()),
+                });
                 push_hunks(&mut rows, &expanded, &f.path, session);
             }
         }
@@ -213,7 +239,9 @@ fn push_hunks(
         return;
     };
     for (i, _) in view.hunks.hunks.iter().enumerate() {
-        rows.push(Row { kind: RowKind::Hunk(path.clone(), i) });
+        rows.push(Row {
+            kind: RowKind::Hunk(path.clone(), i),
+        });
     }
 }
 
@@ -234,12 +262,7 @@ fn checkbox_icon(staged: Option<bool>) -> Symbol {
 }
 
 fn icon_btn(icon: Symbol, tip: &'static str, run: Rc<dyn Fn()>) -> View {
-    CompactIconActionWithKey(
-        format!("git_icon_{tip}"),
-        icon,
-        tip,
-        move || run(),
-    )
+    CompactIconActionWithKey(format!("git_icon_{tip}"), icon, tip, move || run())
 }
 
 pub fn GitPanel(session: SessionRef) -> View {
@@ -249,11 +272,13 @@ pub fn GitPanel(session: SessionRef) -> View {
     let entries = session.git_entries.borrow().clone();
     let has_repo = rext_core::git::open_repo(&session.ws.borrow().root).is_some();
     if !has_repo {
-        return Column(Modifier::new()
-            .fill_max_size()
-            .background(th.surface_container_low)
-            .padding(Dp(12.0))
-            .gap(Dp(8.0)))
+        return Column(
+            Modifier::new()
+                .fill_max_size()
+                .background(th.surface_container_low)
+                .padding(Dp(12.0))
+                .gap(Dp(8.0)),
+        )
         .child((
             Text("Not a git repository".to_string())
                 .size(Sp(12.5))
@@ -333,14 +358,25 @@ pub fn GitPanel(session: SessionRef) -> View {
         .map(|(i, r)| render_row(session.clone(), i, r))
         .collect();
 
-    Column(Modifier::new().fill_max_size().background(th.surface_container_low)).child((
+    Column(
+        Modifier::new()
+            .fill_max_size()
+            .background(th.surface_container_low),
+    )
+    .child((
         // Zed Changes/History tab bar.
         git_tab_bar(session.clone()),
         // Changes header: three compact rows (Lathe wraps its header too):
         // row 1 = View Diff + total stat left, Stage/Unstage All right;
         // row 2 = filter full width; row 3 = List/Tree, Path/Name,
         // Staging/Status/All toggles (own row so nothing clips).
-        Column(Modifier::new().fill_max_width().padding(Dp(8.0)).gap(Dp(4.0))).child((
+        Column(
+            Modifier::new()
+                .fill_max_width()
+                .padding(Dp(8.0))
+                .gap(Dp(4.0)),
+        )
+        .child((
             Row(Modifier::new()
                 .fill_max_width()
                 .height(Dp(24.0))
@@ -362,12 +398,13 @@ pub fn GitPanel(session: SessionRef) -> View {
                             }
                         }))
                         .child(
-                            Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-                                MutedIcon(Symbols::difference, 15.0),
-                                Text(diff_stat_text(total_add, total_del))
-                                    .size(Sp(11.0))
-                                    .color(th.on_surface_variant),
-                            )),
+                            Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER))
+                                .child((
+                                    MutedIcon(Symbols::difference, 15.0),
+                                    Text(diff_stat_text(total_add, total_del))
+                                        .size(Sp(11.0))
+                                        .color(th.on_surface_variant),
+                                )),
                         ),
                     )
                 },
@@ -398,9 +435,8 @@ pub fn GitPanel(session: SessionRef) -> View {
                 .align_items(AlignItems::CENTER))
             .child({
                 let s = session.clone();
-                let ftf = remember_with_key("rext:git_filter", || {
-                    RefCell::new(TextFieldState::new())
-                });
+                let ftf =
+                    remember_with_key("rext:git_filter", || RefCell::new(TextFieldState::new()));
                 if ftf.borrow().text != filter {
                     ftf.borrow_mut().text = filter.clone();
                 }
@@ -457,7 +493,8 @@ pub fn GitPanel(session: SessionRef) -> View {
     ))
 }
 
-fn render_row(session: SessionRef, i: usize, row: Row) -> View {    let th = theme();
+fn render_row(session: SessionRef, i: usize, row: Row) -> View {
+    let th = theme();
     match row.kind {
         RowKind::Header(section) => {
             let collapsed = session.git_collapsed.borrow().contains(&section);
@@ -470,7 +507,9 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {    let th = the
                 .filter(|e| in_section(e, section, group))
                 .collect();
             let all_staged = !files.is_empty()
-                && files.iter().all(|e| e.staging == rext_core::git::StageStatus::Staged);
+                && files
+                    .iter()
+                    .all(|e| e.staging == rext_core::git::StageStatus::Staged);
             let any_staged = files.iter().any(|e| e.staging.has_staged());
             let intent = stage_intent_for(section);
             Row(Modifier::new()
@@ -488,9 +527,13 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {    let th = the
                     s.bump();
                 }))
             .child((
-                Icon(if collapsed { Symbols::chevron_right } else { Symbols::expand_more })
-                    .size(Sp(13.0))
-                    .color(th.on_surface_variant),
+                Icon(if collapsed {
+                    Symbols::chevron_right
+                } else {
+                    Symbols::expand_more
+                })
+                .size(Sp(13.0))
+                .color(th.on_surface_variant),
                 Text(format!("{} ({})", section_title(section), files.len()))
                     .size(Sp(11.0))
                     .color(th.on_surface_variant)
@@ -515,40 +558,41 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {    let th = the
                         (None, true, _) => false,
                         (None, false, _) => true,
                     };
-                    Box(Modifier::new()
-                        .size(Dp(18.0), Dp(18.0))
-                        .on_click(move || {
-                            if goal {
-                                s_toggle.git_op("stage", |r| {
-                                    rext_core::git::stage_paths(r, &paths)
-                                });
-                            } else {
-                                s_toggle.git_op("unstage", |r| {
-                                    rext_core::git::unstage_paths(r, &paths)
-                                });
-                            }
-                        }))
-                    .child(Icon(checkbox_icon(state)).size(Sp(14.0)).color(th.on_surface_variant))
+                    Box(Modifier::new().size(Dp(18.0), Dp(18.0)).on_click(move || {
+                        if goal {
+                            s_toggle.git_op("stage", |r| rext_core::git::stage_paths(r, &paths));
+                        } else {
+                            s_toggle
+                                .git_op("unstage", |r| rext_core::git::unstage_paths(r, &paths));
+                        }
+                    }))
+                    .child(
+                        Icon(checkbox_icon(state))
+                            .size(Sp(14.0))
+                            .color(th.on_surface_variant),
+                    )
                 },
             ))
         }
-        RowKind::Empty(section) => Row(Modifier::new()
-            .fill_max_width()
-            .padding_values(repose_core::PaddingValues {
-                left: Dp(30.0),
-                right: Dp(8.0),
-                top: Dp(4.0),
-                bottom: Dp(4.0),
-            }))
-        .child(
-            Text(if section == GitSection::Staged {
-                "No staged changes".to_string()
-            } else {
-                "No unstaged changes".to_string()
-            })
-            .size(Sp(11.0))
-            .color(th.on_surface_variant),
-        ),
+        RowKind::Empty(section) => {
+            Row(Modifier::new()
+                .fill_max_width()
+                .padding_values(repose_core::PaddingValues {
+                    left: Dp(30.0),
+                    right: Dp(8.0),
+                    top: Dp(4.0),
+                    bottom: Dp(4.0),
+                }))
+            .child(
+                Text(if section == GitSection::Staged {
+                    "No staged changes".to_string()
+                } else {
+                    "No unstaged changes".to_string()
+                })
+                .size(Sp(11.0))
+                .color(th.on_surface_variant),
+            )
+        }
         RowKind::DirHeader(dir, _) => Row(Modifier::new()
             .fill_max_width()
             .height(Dp(22.0))
@@ -569,7 +613,12 @@ fn render_row(session: SessionRef, i: usize, row: Row) -> View {    let th = the
 
 fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
     let th = theme();
-    let entry = session.git_entries.borrow().iter().find(|e| e.path == path).cloned();
+    let entry = session
+        .git_entries
+        .borrow()
+        .iter()
+        .find(|e| e.path == path)
+        .cloned();
     let Some(e) = entry else {
         return Box(Modifier::new());
     };
@@ -611,7 +660,11 @@ fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
         .padding(Dp(8.0))
         .gap(Dp(6.0))
         .align_items(AlignItems::CENTER)
-        .background(if selected { th.secondary_container } else { Color::TRANSPARENT })
+        .background(if selected {
+            th.secondary_container
+        } else {
+            Color::TRANSPARENT
+        })
         .on_click(move || {
             s_sel.git_selected.set(Some(i));
             // Zed open_diff: reveal the file's diff tab (scrolls to its
@@ -620,45 +673,62 @@ fn file_row(session: SessionRef, i: usize, path: PathBuf) -> View {
         }))
     .child((
         {
-            Box(Modifier::new()
-                .size(Dp(16.0), Dp(16.0))
-                .on_click(move || {
-                    let mut ex = s_chev.git_expanded.borrow_mut();
-                    if !ex.remove(&p_chev) {
-                        ex.insert(p_chev.clone());
-                    }
-                    s_chev.bump();
-                }))
+            Box(Modifier::new().size(Dp(16.0), Dp(16.0)).on_click(move || {
+                let mut ex = s_chev.git_expanded.borrow_mut();
+                if !ex.remove(&p_chev) {
+                    ex.insert(p_chev.clone());
+                }
+                s_chev.bump();
+            }))
             .child(
-                Icon(if expanded { Symbols::expand_more } else { Symbols::chevron_right })
-                    .size(Sp(13.0))
-                    .color(th.on_surface_variant),
+                Icon(if expanded {
+                    Symbols::expand_more
+                } else {
+                    Symbols::chevron_right
+                })
+                .size(Sp(13.0))
+                .color(th.on_surface_variant),
             )
         },
-        Text(status_letter(&e).to_string()).size(Sp(11.0)).color(status_color(&e, &th)),
-        Column(Modifier::new().flex_grow(1.0).overflow(repose_core::Overflow::Clip)).child((
-            Text(format!("{name}  {parent}"))
-                .size(Sp(12.0))
-                .color(if e.status.is_deleted() { th.on_surface_variant } else { th.on_surface })
-                .single_line()
-                .overflow_clip(),
-        )),
+        Text(status_letter(&e).to_string())
+            .size(Sp(11.0))
+            .color(status_color(&e, &th)),
+        Column(
+            Modifier::new()
+                .flex_grow(1.0)
+                .overflow(repose_core::Overflow::Clip),
+        )
+        .child((Text(format!("{name}  {parent}"))
+            .size(Sp(12.0))
+            .color(if e.status.is_deleted() {
+                th.on_surface_variant
+            } else {
+                th.on_surface
+            })
+            .single_line()
+            .overflow_clip(),)),
         Text(diff_stat_text(stat_add, stat_del))
             .size(Sp(10.5))
             .color(th.on_surface_variant)
             .single_line(),
-        Box(Modifier::new()
-            .size(Dp(18.0), Dp(18.0))
-            .on_click(move || {
-                let stage = match e.staging {
-                    rext_core::git::StageStatus::Staged => false,
-                    rext_core::git::StageStatus::Unstaged => true,
-                    rext_core::git::StageStatus::PartiallyStaged => true,
-                };
-                s_toggle.git_toggle_file(&p_toggle, stage);
-            }))
-        .child(Icon(checkbox_icon(staged_state)).size(Sp(14.0)).color(th.on_surface_variant)),
-        icon_btn(Symbols::delete, "Discard file changes", Rc::new(move || s_discard.git_discard_file(&p_discard))),
+        Box(Modifier::new().size(Dp(18.0), Dp(18.0)).on_click(move || {
+            let stage = match e.staging {
+                rext_core::git::StageStatus::Staged => false,
+                rext_core::git::StageStatus::Unstaged => true,
+                rext_core::git::StageStatus::PartiallyStaged => true,
+            };
+            s_toggle.git_toggle_file(&p_toggle, stage);
+        }))
+        .child(
+            Icon(checkbox_icon(staged_state))
+                .size(Sp(14.0))
+                .color(th.on_surface_variant),
+        ),
+        icon_btn(
+            Symbols::delete,
+            "Discard file changes",
+            Rc::new(move || s_discard.git_discard_file(&p_discard)),
+        ),
     ))
 }
 
@@ -699,12 +769,21 @@ fn hunk_row(session: SessionRef, i: usize, path: PathBuf, idx: usize) -> View {
         } else {
             th.on_surface_variant
         }),
-        Text(label).size(Sp(11.0)).color(th.on_surface_variant).single_line().overflow_clip().modifier(Modifier::new().flex_grow(1.0)),
+        Text(label)
+            .size(Sp(11.0))
+            .color(th.on_surface_variant)
+            .single_line()
+            .overflow_clip()
+            .modifier(Modifier::new().flex_grow(1.0)),
         {
             let s = s_toggle.clone();
             CompactIconActionWithKey(
                 format!("git_hunk_toggle_{i}"),
-                if staged { Symbols::remove_done } else { Symbols::done_all },
+                if staged {
+                    Symbols::remove_done
+                } else {
+                    Symbols::done_all
+                },
                 if staged { "Unstage hunk" } else { "Stage hunk" },
                 move || s.git_toggle_hunk(&p_t, idx, !staged),
             )
@@ -729,7 +808,11 @@ fn view_options_btn(session: SessionRef, group: GitGroup, sort: GitSort, tree: b
             CompactIconActionWithKey(
                 "git_view_tree",
                 Symbols::account_tree,
-                if tree { "Tree view (on)" } else { "Tree view (off)" },
+                if tree {
+                    "Tree view (on)"
+                } else {
+                    "Tree view (off)"
+                },
                 move || {
                     s.git_tree_view.update(|v| *v = !*v);
                     s.bump();
@@ -742,19 +825,14 @@ fn view_options_btn(session: SessionRef, group: GitGroup, sort: GitSort, tree: b
                 GitSort::Path => (Symbols::filter_list, "Sort: path"),
                 GitSort::Name => (Symbols::sort_by_alpha, "Sort: name"),
             };
-            CompactIconActionWithKey(
-                "git_view_sort",
-                icon,
-                tip,
-                move || {
-                    s.git_sort.set(if *s.git_sort.get() == GitSort::Path {
-                        GitSort::Name
-                    } else {
-                        GitSort::Path
-                    });
-                    s.bump();
-                },
-            )
+            CompactIconActionWithKey("git_view_sort", icon, tip, move || {
+                s.git_sort.set(if *s.git_sort.get() == GitSort::Path {
+                    GitSort::Name
+                } else {
+                    GitSort::Path
+                });
+                s.bump();
+            })
         },
         {
             let s = s.clone();
@@ -763,24 +841,17 @@ fn view_options_btn(session: SessionRef, group: GitGroup, sort: GitSort, tree: b
                 GitGroup::Status => (Symbols::list, "Group: status"),
                 GitGroup::None => (Symbols::menu, "Group: all"),
             };
-            CompactIconActionWithKey(
-                "git_view_group",
-                icon,
-                tip,
-                move || {
-                    s.git_group.set(match *s.git_group.get() {
-                        GitGroup::Staging => GitGroup::Status,
-                        GitGroup::Status => GitGroup::None,
-                        GitGroup::None => GitGroup::Staging,
-                    });
-                    s.bump();
-                },
-            )
+            CompactIconActionWithKey("git_view_group", icon, tip, move || {
+                s.git_group.set(match *s.git_group.get() {
+                    GitGroup::Staging => GitGroup::Status,
+                    GitGroup::Status => GitGroup::None,
+                    GitGroup::None => GitGroup::Staging,
+                });
+                s.bump();
+            })
         },
     ))
 }
-
-
 
 /// Zed remote split-button: state label left (Fetch / Push ↑N / Pull ↓N /
 /// Publish), chevron opens the Fetch / Pull / Push / Publish / Force-push
@@ -814,7 +885,11 @@ fn remote_split_button(
                 Box(Modifier::new()
                     .padding(Dp(6.0))
                     .clip_rounded(Dp(6.0))
-                    .background(if busy { th.surface_container_high } else { th.primary })
+                    .background(if busy {
+                        th.surface_container_high
+                    } else {
+                        th.primary
+                    })
                     .on_click(move || {
                         if !busy {
                             let op = match kind_main.as_str() {
@@ -827,9 +902,17 @@ fn remote_split_button(
                         }
                     }))
                 .child(
-                    Text(if busy { "Syncing…".to_string() } else { label })
-                        .size(Sp(11.5))
-                        .color(if busy { th.on_surface_variant } else { th.on_primary }),
+                    Text(if busy {
+                        "Syncing…".to_string()
+                    } else {
+                        label
+                    })
+                    .size(Sp(11.5))
+                    .color(if busy {
+                        th.on_surface_variant
+                    } else {
+                        th.on_primary
+                    }),
                 ),
             ),
             tip_box(
@@ -843,9 +926,13 @@ fn remote_split_button(
                         s_chev.bump();
                     }))
                 .child(
-                    Icon(if open { Symbols::expand_less } else { Symbols::expand_more })
-                        .size(Sp(14.0))
-                        .color(th.on_surface_variant),
+                    Icon(if open {
+                        Symbols::expand_less
+                    } else {
+                        Symbols::expand_more
+                    })
+                    .size(Sp(14.0))
+                    .color(th.on_surface_variant),
                 ),
             ),
         )),
@@ -859,14 +946,24 @@ fn remote_dropup(session: SessionRef) -> View {
         ("Fetch", "Fetch updates from remote (git fetch)", "fetch"),
         ("Pull", "Pull (git pull)", "pull"),
         ("Push", "Push committed changes (git push)", "push"),
-        ("Publish", "Publish branch (git push --set-upstream)", "publish"),
-        ("Force push", "Force push (--force-with-lease)", "force-push"),
+        (
+            "Publish",
+            "Publish branch (git push --set-upstream)",
+            "publish",
+        ),
+        (
+            "Force push",
+            "Force push (--force-with-lease)",
+            "force-push",
+        ),
     ];
-    Column(Modifier::new()
-        .clip_rounded(Dp(6.0))
-        .background(th.surface_container_high)
-        .padding(Dp(4.0))
-        .gap(Dp(2.0)))
+    Column(
+        Modifier::new()
+            .clip_rounded(Dp(6.0))
+            .background(th.surface_container_high)
+            .padding(Dp(4.0))
+            .gap(Dp(2.0)),
+    )
     .child(
         items
             .into_iter()
@@ -884,11 +981,7 @@ fn remote_dropup(session: SessionRef) -> View {
                             s.git_remote_menu_open.set(false);
                             s.git_remote(&op);
                         }))
-                    .child(
-                        Text(label.to_string())
-                            .size(Sp(11.5))
-                            .color(th.on_surface),
-                    ),
+                    .child(Text(label.to_string()).size(Sp(11.5)).color(th.on_surface)),
                 )
             })
             .collect::<Vec<View>>(),
@@ -909,7 +1002,10 @@ fn footer(
     commit_title: &str,
 ) -> View {
     let th = theme();
-    let branch = head.branch.clone().unwrap_or_else(|| "(no branch)".to_string());
+    let branch = head
+        .branch
+        .clone()
+        .unwrap_or_else(|| "(no branch)".to_string());
     let busy = *session.git_remote_busy.get();
     let amend = *session.git_amend.get();
     let s_amend_toggle = s_amend.clone();
@@ -940,13 +1036,19 @@ fn footer(
         "publish" => "Publish branch to remote (git push --set-upstream)",
         _ => "Fetch updates from remote (git fetch)",
     };
-    Column(Modifier::new()
-        .fill_max_width()
-        .padding(Dp(8.0))
-        .gap(Dp(6.0))
-        .background(th.surface_container))
+    Column(
+        Modifier::new()
+            .fill_max_width()
+            .padding(Dp(8.0))
+            .gap(Dp(6.0))
+            .background(th.surface_container),
+    )
     .child((
-        Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
+        Row(Modifier::new()
+            .fill_max_width()
+            .gap(Dp(6.0))
+            .align_items(AlignItems::CENTER))
+        .child((
             MutedIcon(Symbols::branch, 13.0),
             tip_box_mod(
                 format!("git_head_{branch}"),
@@ -989,53 +1091,65 @@ fn footer(
         ),
         // Zed commit-footer: Commit split-button left, chevron opens the
         // Amend / Sign-off / Skip-hooks menu (inline expandable row).
-        Row(Modifier::new().fill_max_width().gap(Dp(6.0)).align_items(AlignItems::CENTER)).child((
-            Spacer(),
-            {
-                let label = commit_title.to_string();
-                Row(Modifier::new().gap(Dp(0.0)).align_items(AlignItems::CENTER)).child((
-                    Box(Modifier::new()
-                        .padding(Dp(6.0))
-                        .clip_rounded(Dp(6.0))
-                        .background(if can_commit { th.primary } else { th.surface_container_high })
-                        .on_click(move || {
-                            s_commit.git_commit();
-                        }))
-                    .child(
-                        Text(label)
-                            .size(Sp(11.5))
-                            .color(if can_commit { th.on_primary } else { th.on_surface_variant }),
-                    ),
-                    {
-                        let s = session.clone();
-                        tip_box(
-                            "git_commit_options".to_string(),
-                            "Commit options (Amend / Sign-off / Skip hooks)",
-                            Box(Modifier::new()
-                                .padding(Dp(6.0))
-                                .clip_rounded(Dp(6.0))
-                                .on_click(move || {
-                                    s.git_commit_menu_open.update(|v| *v = !*v);
-                                    s.bump();
-                                }))
-                            .child(
-                                Icon(if *session.git_commit_menu_open.get() {
-                                    Symbols::expand_less
-                                } else {
-                                    Symbols::expand_more
-                                })
-                                .size(Sp(14.0))
-                                .color(th.on_surface_variant),
-                            ),
-                        )
-                    },
-                ))
-            },
-        )),
+        Row(Modifier::new()
+            .fill_max_width()
+            .gap(Dp(6.0))
+            .align_items(AlignItems::CENTER))
+        .child((Spacer(), {
+            let label = commit_title.to_string();
+            Row(Modifier::new().gap(Dp(0.0)).align_items(AlignItems::CENTER)).child((
+                Box(Modifier::new()
+                    .padding(Dp(6.0))
+                    .clip_rounded(Dp(6.0))
+                    .background(if can_commit {
+                        th.primary
+                    } else {
+                        th.surface_container_high
+                    })
+                    .on_click(move || {
+                        s_commit.git_commit();
+                    }))
+                .child(Text(label).size(Sp(11.5)).color(if can_commit {
+                    th.on_primary
+                } else {
+                    th.on_surface_variant
+                })),
+                {
+                    let s = session.clone();
+                    tip_box(
+                        "git_commit_options".to_string(),
+                        "Commit options (Amend / Sign-off / Skip hooks)",
+                        Box(Modifier::new()
+                            .padding(Dp(6.0))
+                            .clip_rounded(Dp(6.0))
+                            .on_click(move || {
+                                s.git_commit_menu_open.update(|v| *v = !*v);
+                                s.bump();
+                            }))
+                        .child(
+                            Icon(if *session.git_commit_menu_open.get() {
+                                Symbols::expand_less
+                            } else {
+                                Symbols::expand_more
+                            })
+                            .size(Sp(14.0))
+                            .color(th.on_surface_variant),
+                        ),
+                    )
+                },
+            ))
+        })),
         // Commit options menu (Zed render_git_commit_menu): Amend (loads
         // HEAD message on first enable), Sign-off, Skip hooks.
         if *session.git_commit_menu_open.get() {
-            commit_options_menu(session.clone(), s_amend_toggle.clone(), s_signoff.clone(), s_noverify.clone(), amend, head_msg.clone())
+            commit_options_menu(
+                session.clone(),
+                s_amend_toggle.clone(),
+                s_signoff.clone(),
+                s_noverify.clone(),
+                amend,
+                head_msg.clone(),
+            )
         } else {
             Box(Modifier::new())
         },
@@ -1062,12 +1176,14 @@ fn commit_options_menu(
     let th = theme();
     let signoff = *session.git_signoff.get();
     let noverify = *session.git_skip_hooks.get();
-    Column(Modifier::new()
-        .fill_max_width()
-        .clip_rounded(Dp(6.0))
-        .background(th.surface_container_high)
-        .padding(Dp(4.0))
-        .gap(Dp(2.0)))
+    Column(
+        Modifier::new()
+            .fill_max_width()
+            .clip_rounded(Dp(6.0))
+            .background(th.surface_container_high)
+            .padding(Dp(4.0))
+            .gap(Dp(2.0)),
+    )
     .child((
         labeled_toggle(
             Some(amend),
@@ -1113,26 +1229,36 @@ fn git_tab_bar(session: SessionRef) -> View {
     let th = theme();
     let history = *session.git_history_open.get();
     let half = |label: &'static str, active: bool, on_click: Rc<dyn Fn()>| {
-        Column(Modifier::new()
-            .flex_grow(1.0)
-            .fill_max_height()
-            .background(if active { th.surface_container_low } else { th.surface_container_low.with_alpha_f32(0.6) })
-            .on_click(move || on_click()))
+        Column(
+            Modifier::new()
+                .flex_grow(1.0)
+                .fill_max_height()
+                .background(if active {
+                    th.surface_container_low
+                } else {
+                    th.surface_container_low.with_alpha_f32(0.6)
+                })
+                .on_click(move || on_click()),
+        )
         .child((
             Box(Modifier::new()
                 .fill_max_width()
                 .flex_grow(1.0)
                 .align_items(AlignItems::CENTER)
                 .justify_content(JustifyContent::CENTER))
-            .child(
-                Text(label.to_string())
-                    .size(Sp(12.0))
-                    .color(if active { th.on_surface } else { th.on_surface_variant }),
-            ),
+            .child(Text(label.to_string()).size(Sp(12.0)).color(if active {
+                th.on_surface
+            } else {
+                th.on_surface_variant
+            })),
             Box(Modifier::new()
                 .fill_max_width()
                 .height(Dp(1.0))
-                .background(if active { Color::TRANSPARENT } else { th.outline_variant })),
+                .background(if active {
+                    Color::TRANSPARENT
+                } else {
+                    th.outline_variant
+                })),
         ))
     };
     let s_changes = session.clone();
@@ -1142,19 +1268,27 @@ fn git_tab_bar(session: SessionRef) -> View {
         .height(Dp(32.0))
         .background(th.surface_container))
     .child((
-        half("Changes", !history, Rc::new(move || {
-            s_changes.git_history_open.set(false);
-            s_changes.bump();
-        })),
+        half(
+            "Changes",
+            !history,
+            Rc::new(move || {
+                s_changes.git_history_open.set(false);
+                s_changes.bump();
+            }),
+        ),
         Box(Modifier::new()
             .width(Dp(1.0))
             .fill_max_height()
             .background(th.outline_variant)),
-        half("History", history, Rc::new(move || {
-            s_history.git_history_open.set(true);
-            s_history.git_history_refresh();
-            s_history.bump();
-        })),
+        half(
+            "History",
+            history,
+            Rc::new(move || {
+                s_history.git_history_open.set(true);
+                s_history.git_history_refresh();
+                s_history.bump();
+            }),
+        ),
     ))
 }
 
@@ -1182,19 +1316,22 @@ fn history_list(session: SessionRef) -> View {
                 .gap(Dp(8.0))
                 .align_items(AlignItems::CENTER)
                 .on_click(move || {
-                    s.open_diff_tab(rext_core::EditorTab::Commit { sha: sha.clone(), file: None });
+                    s.open_diff_tab(rext_core::EditorTab::Commit {
+                        sha: sha.clone(),
+                        file: None,
+                    });
                 }))
             .child((
-                Text(c.short_sha.clone())
-                    .size(Sp(11.0))
-                    .color(th.primary),
+                Text(c.short_sha.clone()).size(Sp(11.0)).color(th.primary),
                 Column(Modifier::new().flex_grow(1.0)).child((
-                    Text(c.subject.clone())
-                        .size(Sp(11.5))
-                        .color(th.on_surface),
-                    Text(format!("{} · {}", c.author, c.message.lines().nth(1).unwrap_or("").trim()))
-                        .size(Sp(10.5))
-                        .color(th.on_surface_variant),
+                    Text(c.subject.clone()).size(Sp(11.5)).color(th.on_surface),
+                    Text(format!(
+                        "{} · {}",
+                        c.author,
+                        c.message.lines().nth(1).unwrap_or("").trim()
+                    ))
+                    .size(Sp(10.5))
+                    .color(th.on_surface_variant),
                 )),
             ))
         })

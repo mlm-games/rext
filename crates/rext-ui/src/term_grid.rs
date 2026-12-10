@@ -158,7 +158,10 @@ impl TermGrid {
     }
 
     fn active_len(&self) -> usize {
-        self.alt.as_ref().map(|a| a.len()).unwrap_or(self.lines.len())
+        self.alt
+            .as_ref()
+            .map(|a| a.len())
+            .unwrap_or(self.lines.len())
     }
 
     fn row_mut(&mut self, r: usize) -> &mut Vec<TermCell> {
@@ -282,7 +285,8 @@ impl TermGrid {
     /// Operates on the visible window (alt screen or viewport tail).
     /// Content shifts: any selection is dropped.
     pub fn insert_lines(&mut self, n: usize) {
-        self.selection = None;        let n = n.max(1);
+        self.selection = None;
+        let n = n.max(1);
         let (r, _) = self.cursor;
         let blank = || vec![TermCell::default(); self.cols];
         if let Some(alt) = &mut self.alt {
@@ -317,7 +321,8 @@ impl TermGrid {
     /// Delete n lines at the cursor row, pulling content up.
     /// Content shifts: any selection is dropped.
     pub fn delete_lines(&mut self, n: usize) {
-        self.selection = None;        let n = n.max(1);
+        self.selection = None;
+        let n = n.max(1);
         let (r, _) = self.cursor;
         let blank = || vec![TermCell::default(); self.cols];
         if let Some(alt) = &mut self.alt {
@@ -354,7 +359,8 @@ impl TermGrid {
     /// Delete n chars at the cursor, shifting the rest of the line left.
     /// Line content shifts: any selection is dropped.
     pub fn delete_chars(&mut self, n: usize) {
-        self.selection = None;        let n = n.max(1);
+        self.selection = None;
+        let n = n.max(1);
         let (r, c) = self.cursor;
         let row = self.row_mut(r);
         let len = row.len();
@@ -434,12 +440,7 @@ impl TermGrid {
         }
         let vis = self.visible();
         let max_row = vis.len().saturating_sub(1);
-        let (r0, c0, r1, c1) = (
-            r0.min(max_row),
-            c0,
-            r1.min(max_row),
-            c1,
-        );
+        let (r0, c0, r1, c1) = (r0.min(max_row), c0, r1.min(max_row), c1);
         let mut lines: Vec<String> = Vec::new();
         for (i, row) in vis.iter().enumerate().take(vis.len()) {
             if i < r0 || i > r1 {
@@ -580,7 +581,8 @@ mod tests {
     }
 
     #[test]
-    fn put_and_newline() {        let mut g = TermGrid::new(10, 4);
+    fn put_and_newline() {
+        let mut g = TermGrid::new(10, 4);
         for c in "hi".chars() {
             g.put(c);
         }

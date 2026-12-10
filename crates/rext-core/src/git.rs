@@ -185,7 +185,9 @@ pub fn log(root: &Path, limit: usize) -> Vec<CommitEntry> {
     }
     for oid in walk.take(limit.max(1)) {
         let Ok(oid) = oid else { continue };
-        let Ok(commit) = repo.find_commit(oid) else { continue };
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
         let message = commit.message().unwrap_or("").to_string();
         let subject = message.lines().next().unwrap_or("").to_string();
         let author = commit.author().name().unwrap_or("").to_string();
@@ -208,7 +210,12 @@ pub fn blob_at(root: &Path, sha: &str, rel: &Path, parent: bool) -> Option<Strin
     let oid = git2::Oid::from_str(sha).ok()?;
     let commit = repo.find_commit(oid).ok()?;
     let tree = if parent {
-        commit.parent_id(0).ok().and_then(|p| repo.find_commit(p).ok())?.tree().ok()?
+        commit
+            .parent_id(0)
+            .ok()
+            .and_then(|p| repo.find_commit(p).ok())?
+            .tree()
+            .ok()?
     } else {
         commit.tree().ok()?
     };
@@ -237,7 +244,11 @@ pub fn stash_files(root: &Path, index: usize) -> Vec<CommitFile> {
         return out;
     };
     // Stash commits: first parent = HEAD base, trees hold worktree state.
-    let base_tree = commit.parent_id(0).ok().and_then(|p| repo.find_commit(p).ok()).and_then(|c| c.tree().ok());
+    let base_tree = commit
+        .parent_id(0)
+        .ok()
+        .and_then(|p| repo.find_commit(p).ok())
+        .and_then(|c| c.tree().ok());
     let work_tree = commit.tree().ok();
     let mut paths: Vec<PathBuf> = Vec::new();
     for t in [&base_tree, &work_tree].into_iter().flatten() {
@@ -250,9 +261,10 @@ pub fn stash_files(root: &Path, index: usize) -> Vec<CommitFile> {
                     Some(git2::ObjectType::Blob) => paths.push(p),
                     Some(git2::ObjectType::Tree) => {
                         if let Ok(obj) = entry.to_object(&repo)
-                            && let Ok(st) = obj.peel_to_tree() {
-                                stack.push((st, p));
-                            }
+                            && let Ok(st) = obj.peel_to_tree()
+                        {
+                            stack.push((st, p));
+                        }
                     }
                     _ => {}
                 }
@@ -271,7 +283,11 @@ pub fn stash_files(root: &Path, index: usize) -> Vec<CommitFile> {
         let old_text = blob_text(base_tree.as_ref(), &p);
         let new_text = blob_text(work_tree.as_ref(), &p);
         if old_text != new_text {
-            out.push(CommitFile { path: p, old_text, new_text });
+            out.push(CommitFile {
+                path: p,
+                old_text,
+                new_text,
+            });
         }
     }
     out
@@ -293,10 +309,19 @@ pub fn commit_files(root: &Path, sha: &str) -> Vec<CommitFile> {
     let Ok(new_tree) = commit.tree() else {
         return out;
     };
-    let old_tree = commit.parent_id(0).ok().and_then(|p| repo.find_commit(p).ok()).and_then(|c| c.tree().ok());
+    let old_tree = commit
+        .parent_id(0)
+        .ok()
+        .and_then(|p| repo.find_commit(p).ok())
+        .and_then(|c| c.tree().ok());
     let mut paths: Vec<PathBuf> = Vec::new();
     // Full recursive walk (collects nested paths).
-    fn walk_tree(repo: &git2::Repository, tree: &git2::Tree, prefix: &Path, out: &mut Vec<PathBuf>) {
+    fn walk_tree(
+        repo: &git2::Repository,
+        tree: &git2::Tree,
+        prefix: &Path,
+        out: &mut Vec<PathBuf>,
+    ) {
         for entry in tree.iter() {
             let Some(name) = entry.name() else { continue };
             let p = prefix.join(name);
@@ -304,9 +329,10 @@ pub fn commit_files(root: &Path, sha: &str) -> Vec<CommitFile> {
                 Some(git2::ObjectType::Blob) => out.push(p),
                 Some(git2::ObjectType::Tree) => {
                     if let Ok(obj) = entry.to_object(repo)
-                        && let Ok(t) = obj.peel_to_tree() {
-                            walk_tree(repo, &t, &p, out);
-                        }
+                        && let Ok(t) = obj.peel_to_tree()
+                    {
+                        walk_tree(repo, &t, &p, out);
+                    }
                 }
                 _ => {}
             }
@@ -332,7 +358,11 @@ pub fn commit_files(root: &Path, sha: &str) -> Vec<CommitFile> {
         let old_text = blob_text(old_tree.as_ref(), &p);
         let new_text = blob_text(Some(&new_tree), &p);
         if old_text != new_text {
-            out.push(CommitFile { path: p, old_text, new_text });
+            out.push(CommitFile {
+                path: p,
+                old_text,
+                new_text,
+            });
         }
     }
     out
@@ -404,7 +434,9 @@ fn numstat(diff: &git2::Diff) -> HashMap<PathBuf, (usize, usize)> {
         let Ok(Some(patch)) = git2::Patch::from_diff(diff, i) else {
             continue;
         };
-        let Some(delta) = diff.get_delta(i) else { continue };
+        let Some(delta) = diff.get_delta(i) else {
+            continue;
+        };
         let path = delta.old_file().path().or_else(|| delta.new_file().path());
         let (ctx, added, removed) = patch.line_stats().unwrap_or((0, 0, 0));
         let _ = ctx;
@@ -419,7 +451,8 @@ fn numstat(diff: &git2::Diff) -> HashMap<PathBuf, (usize, usize)> {
 pub fn scan(
     repo: &mut git2::Repository,
     root: &Path,
-) -> (Vec<GitEntry>, Vec<StashEntry>, HeadInfo) {    let mut entries = Vec::new();
+) -> (Vec<GitEntry>, Vec<StashEntry>, HeadInfo) {
+    let mut entries = Vec::new();
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true)
         .recurse_untracked_dirs(false)
@@ -443,7 +476,11 @@ pub fn scan(
     entries.sort_by(|a, b| a.path.cmp(&b.path));
 
     // Per-side stats: HEAD->index (staged) and index->workdir (unstaged).
-    if let Ok(head_tree) = repo.head().and_then(|h| h.peel_to_commit()).and_then(|c| c.tree()) {
+    if let Ok(head_tree) = repo
+        .head()
+        .and_then(|h| h.peel_to_commit())
+        .and_then(|c| c.tree())
+    {
         if let Ok(index) = repo.index() {
             if let (Ok(ti), Ok(iw)) = (
                 repo.diff_tree_to_index(Some(&head_tree), Some(&index), None),
@@ -533,7 +570,9 @@ pub fn stage_paths(root: &Path, rels: &[PathBuf]) -> anyhow::Result<()> {
     let repo = open_repo(root).ok_or_else(|| anyhow::anyhow!("not a git repo"))?;
     let mut index = repo.index()?;
     for_each_rel(root, rels, |abs| {
-        let Ok(rel) = abs.strip_prefix(root) else { return };
+        let Ok(rel) = abs.strip_prefix(root) else {
+            return;
+        };
         if abs.exists() {
             let _ = index.add_path(rel);
         } else {
@@ -568,9 +607,7 @@ pub fn commit(root: &Path, message: &str, amend: bool, signoff: bool) -> anyhow:
     let repo = open_repo(root).ok_or_else(|| anyhow::anyhow!("not a git repo"))?;
     let sig = repo.signature()?;
     let mut msg = message.trim().to_string();
-    if signoff
-        && let (Some(name), Some(email)) = (sig.name(), sig.email())
-    {
+    if signoff && let (Some(name), Some(email)) = (sig.name(), sig.email()) {
         msg.push_str(&format!("\n\nSigned-off-by: {name} <{email}>"));
     }
     let mut index = repo.index()?;
@@ -638,7 +675,10 @@ pub fn stash_push(root: &Path, kind: StashKind, message: Option<&str>) -> anyhow
     if kind == StashKind::Staged {
         // No libgit2 flag maps to `git stash push --staged`.
         let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(root).arg("stash").arg("push").arg("--staged");
+        cmd.current_dir(root)
+            .arg("stash")
+            .arg("push")
+            .arg("--staged");
         if let Some(m) = message {
             cmd.arg("-m").arg(m);
         }
@@ -876,7 +916,14 @@ fn set_index_text(root: &Path, rel: &Path, text: &str) -> anyhow::Result<()> {
         .unwrap_or_else(|| "100644".into());
     let st = std::process::Command::new("git")
         .current_dir(root)
-        .args(["update-index", "--add", "--cacheinfo", &mode, &sha, &rel.display().to_string()])
+        .args([
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &mode,
+            &sha,
+            &rel.display().to_string(),
+        ])
         .stderr(Stdio::null())
         .status()?;
     if !st.success() {
@@ -913,10 +960,16 @@ mod tests {
         std::fs::write(dir.join("b.txt"), "new\n").unwrap();
         let mut repo = open_repo(&dir).unwrap();
         let (entries, _, _) = scan(&mut repo, &dir);
-        let a = entries.iter().find(|e| e.path == PathBuf::from("a.txt")).unwrap();
+        let a = entries
+            .iter()
+            .find(|e| e.path == PathBuf::from("a.txt"))
+            .unwrap();
         assert_eq!(a.staging, StageStatus::Unstaged);
         assert!(a.status.is_modified());
-        let b = entries.iter().find(|e| e.path == PathBuf::from("b.txt")).unwrap();
+        let b = entries
+            .iter()
+            .find(|e| e.path == PathBuf::from("b.txt"))
+            .unwrap();
         assert_eq!(b.status, FileStatus::Untracked);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -930,11 +983,17 @@ mod tests {
         stage_paths(&dir, &[PathBuf::from("a.txt")]).unwrap();
         let mut repo = open_repo(&dir).unwrap();
         let (entries, _, _) = scan(&mut repo, &dir);
-        let a = entries.iter().find(|e| e.path == PathBuf::from("a.txt")).unwrap();
+        let a = entries
+            .iter()
+            .find(|e| e.path == PathBuf::from("a.txt"))
+            .unwrap();
         assert_eq!(a.staging, StageStatus::Staged);
         unstage_paths(&dir, &[PathBuf::from("a.txt")]).unwrap();
         let (entries, _, _) = scan(&mut repo, &dir);
-        let a = entries.iter().find(|e| e.path == PathBuf::from("a.txt")).unwrap();
+        let a = entries
+            .iter()
+            .find(|e| e.path == PathBuf::from("a.txt"))
+            .unwrap();
         assert_eq!(a.staging, StageStatus::Unstaged);
         let _ = std::fs::remove_dir_all(&dir);
     }

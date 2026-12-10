@@ -2,11 +2,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rext_core::Cmd;
 use repose_core::prelude::*;
 use repose_ui::scroll::{ScrollArea, remember_scroll_state};
 use repose_ui::textfield::{BasicTextField, TextFieldConfig, TextFieldState};
 use repose_ui::*;
+use rext_core::Cmd;
 
 use crate::session::SessionRef;
 
@@ -27,9 +27,7 @@ pub fn CommandPalette(session: SessionRef) -> View {
 
     let items = build_items(&session, &q);
 
-    let tf = remember_with_key("rext:pal_tf", || {
-        RefCell::new(TextFieldState::new())
-    });
+    let tf = remember_with_key("rext:pal_tf", || RefCell::new(TextFieldState::new()));
     // keep TF in sync when opening
     if tf.borrow().text != q {
         tf.borrow_mut().text = q.clone();
@@ -48,11 +46,13 @@ pub fn CommandPalette(session: SessionRef) -> View {
             .fill_max_size()
             .background(Color::from_rgba(0, 0, 0, 140))
             .on_click(move || s_scrim.palette_open.set(false))),
-        Column(Modifier::new()
-            .fill_max_size()
-            .align_items(AlignItems::CENTER)
-            .justify_content(JustifyContent::FLEX_START)
-            .padding(Dp(80.0)))
+        Column(
+            Modifier::new()
+                .fill_max_size()
+                .align_items(AlignItems::CENTER)
+                .justify_content(JustifyContent::FLEX_START)
+                .padding(Dp(80.0)),
+        )
         .child(
             Box(Modifier::new()
                 .width(Dp(560.0))
@@ -75,15 +75,12 @@ pub fn CommandPalette(session: SessionRef) -> View {
                             match ev.key {
                                 Key::ArrowDown => {
                                     let n = build_items(&s_dn, &s_dn.palette_query.get()).len();
-                                    s_dn.palette_sel.update(|v| {
-                                        *v = (*v + 1).min(n.saturating_sub(1))
-                                    });
+                                    s_dn.palette_sel
+                                        .update(|v| *v = (*v + 1).min(n.saturating_sub(1)));
                                     true
                                 }
                                 Key::ArrowUp => {
-                                    s_up.palette_sel.update(|v| {
-                                        *v = v.saturating_sub(1)
-                                    });
+                                    s_up.palette_sel.update(|v| *v = v.saturating_sub(1));
                                     true
                                 }
                                 _ => false,
@@ -109,8 +106,7 @@ pub fn CommandPalette(session: SessionRef) -> View {
                                         s_tf.palette_sel.set(0);
                                     })),
                                     on_submit: Some(Rc::new(move |_: String| {
-                                        let items =
-                                            build_items(&s_sub, &s_sub.palette_query.get());
+                                        let items = build_items(&s_sub, &s_sub.palette_query.get());
                                         let i = (*s_sub.palette_sel.get())
                                             .min(items.len().saturating_sub(1));
                                         if *s_sub.palette_search_mode.get() {
@@ -126,8 +122,7 @@ pub fn CommandPalette(session: SessionRef) -> View {
                                             s_sub.palette_open.set(false);
                                         }
                                     })),
-                                    line_limits:
-                                        repose_core::TextFieldLineLimits::SingleLine,
+                                    line_limits: repose_core::TextFieldLineLimits::SingleLine,
                                     ..Default::default()
                                 },
                             ),
@@ -459,35 +454,21 @@ fn search_mode_toggles(session: SessionRef) -> View {
                 Color::TRANSPARENT
             })
             .border(Dp(1.0), th.outline_variant, Dp(4.0))
-            .on_click(move || {
-                match kind.as_str() {
-                    "Aa" => s.search_case.update(|v| *v = !*v),
-                    ".*" => s.search_regex.update(|v| *v = !*v),
-                    _ => s.search_word.update(|v| *v = !*v),
-                }
+            .on_click(move || match kind.as_str() {
+                "Aa" => s.search_case.update(|v| *v = !*v),
+                ".*" => s.search_regex.update(|v| *v = !*v),
+                _ => s.search_word.update(|v| *v = !*v),
             }))
-        .child(
-            Text(label.to_string())
-                .size(Sp(11.0))
-                .color(if on { th.on_surface } else { th.on_surface_variant }),
-        )
+        .child(Text(label.to_string()).size(Sp(11.0)).color(if on {
+            th.on_surface
+        } else {
+            th.on_surface_variant
+        }))
     };
     Row(Modifier::new().gap(Dp(4.0)).align_items(AlignItems::CENTER)).child((
-        mk(
-            session.clone(),
-            "Aa",
-            *session.search_case.get(),
-        ),
-        mk(
-            session.clone(),
-            "W",
-            *session.search_word.get(),
-        ),
-        mk(
-            session.clone(),
-            ".*",
-            *session.search_regex.get(),
-        ),
+        mk(session.clone(), "Aa", *session.search_case.get()),
+        mk(session.clone(), "W", *session.search_word.get()),
+        mk(session.clone(), ".*", *session.search_regex.get()),
     ))
 }
 

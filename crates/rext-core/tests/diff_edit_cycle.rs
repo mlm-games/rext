@@ -12,7 +12,13 @@ fn edit_save_rediff_cycle() {
     let base = "alpha\nbeta\ngamma\n";
 
     let mut ws = Workspace::new(dir.clone(), Some(path.clone()));
-    ws.exec(Cmd::SetCaret { point: rext_core::Point { row: 1, column: 4 }, extend: false }, false);
+    ws.exec(
+        Cmd::SetCaret {
+            point: rext_core::Point { row: 1, column: 4 },
+            extend: false,
+        },
+        false,
+    );
     ws.exec(Cmd::Insert("XXX".into()), false);
     ws.exec(Cmd::Save, false);
 
@@ -22,7 +28,10 @@ fn edit_save_rediff_cycle() {
     assert_eq!(d.hunks.len(), 1);
     assert!(d.hunks[0].buffer_rows.contains(&1));
     assert!(d.hunks[0].base_rows.contains(&1));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha\nbetaXXX\ngamma\n");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "alpha\nbetaXXX\ngamma\n"
+    );
 
     // exec_on_buffer targets a non-active buffer.
     let other = dir.join("g.txt");

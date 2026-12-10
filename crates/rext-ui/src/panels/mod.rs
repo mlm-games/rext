@@ -5,7 +5,7 @@ pub mod find_bar;
 pub mod git_panel;
 pub mod problems;
 pub mod search_view;
+pub mod split_diff;
 pub mod status_bar;
 pub mod tab_bar;
 pub mod terminal;
-pub mod split_diff;

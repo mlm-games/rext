@@ -121,8 +121,7 @@ pub fn TerminalPanel(session: SessionRef) -> View {
 
     let tabs: Rc<RefCell<Vec<TermTab>>> =
         remember_with_key("rext:term_tabs", || RefCell::new(Vec::new()));
-    let active: Rc<RefCell<usize>> =
-        remember_with_key("rext:term_active", || RefCell::new(0usize));
+    let active: Rc<RefCell<usize>> = remember_with_key("rext:term_active", || RefCell::new(0usize));
 
     if tabs.borrow().is_empty() {
         tabs.borrow_mut().push(spawn_tab(cwd.clone(), 80, 24));
@@ -183,27 +182,23 @@ pub fn TerminalPanel(session: SessionRef) -> View {
                     repose_core::request_frame();
                 }))
             .child((
-                Text(title)
-                    .size(Sp(11.0))
-                    .color(if is_active {
-                        th.on_surface
-                    } else {
-                        th.on_surface_variant
-                    }),
-                Box(Modifier::new()
-                    .size(Dp(14.0), Dp(14.0))
-                    .on_click(move || {
-                        let mut ts = tabs_close.borrow_mut();
-                        if let Some(t) = ts.get(i) {
-                            if let Some(s) = &t.session {
-                                s.kill();
-                            }
+                Text(title).size(Sp(11.0)).color(if is_active {
+                    th.on_surface
+                } else {
+                    th.on_surface_variant
+                }),
+                Box(Modifier::new().size(Dp(14.0), Dp(14.0)).on_click(move || {
+                    let mut ts = tabs_close.borrow_mut();
+                    if let Some(t) = ts.get(i) {
+                        if let Some(s) = &t.session {
+                            s.kill();
                         }
-                        if ts.len() > 1 {
-                            ts.remove(i);
-                        }
-                        repose_core::request_frame();
-                    }))
+                    }
+                    if ts.len() > 1 {
+                        ts.remove(i);
+                    }
+                    repose_core::request_frame();
+                }))
                 .child(
                     Icon(Symbols::close)
                         .size(Sp(11.0))
@@ -216,14 +211,12 @@ pub fn TerminalPanel(session: SessionRef) -> View {
         let tabs_new = tabs.clone();
         let cwd_new = cwd.clone();
         header_items.push(
-            Box(Modifier::new()
-                .size(Dp(24.0), Dp(24.0))
-                .on_click(move || {
-                    tabs_new
-                        .borrow_mut()
-                        .push(spawn_tab(cwd_new.clone(), 80, 24));
-                    repose_core::request_frame();
-                }))
+            Box(Modifier::new().size(Dp(24.0), Dp(24.0)).on_click(move || {
+                tabs_new
+                    .borrow_mut()
+                    .push(spawn_tab(cwd_new.clone(), 80, 24));
+                repose_core::request_frame();
+            }))
             .child(
                 Icon(Symbols::add)
                     .size(Sp(14.0))
@@ -257,10 +250,12 @@ pub fn TerminalPanel(session: SessionRef) -> View {
         };
         if tab.session.is_none() {
             let msg = tab.title.clone();
-            Column(Modifier::new()
-                .fill_max_size()
-                .background(hex_color(DEFAULT_BG))
-                .padding(Dp(12.0)))
+            Column(
+                Modifier::new()
+                    .fill_max_size()
+                    .background(hex_color(DEFAULT_BG))
+                    .padding(Dp(12.0)),
+            )
             .child(
                 Text(format!("Terminal unavailable on this platform ({msg})"))
                     .size(Sp(12.0))
@@ -887,10 +882,7 @@ fn paint_term(
                 }
                 scope.draw_text_with_family(
                     text,
-                    Vec2 {
-                        x,
-                        y: y + baseline,
-                    },
+                    Vec2 { x, y: y + baseline },
                     color,
                     Px(FONT_PX),
                     CODE_FAMILY,
@@ -983,7 +975,16 @@ mod align_tests {
                 height: 17.0 * LINE_H,
             },
         };
-        paint_term(&mut scope, &grid, tabs, 0, 40.0 * adv, 17.0 * LINE_H, 40, 17);
+        paint_term(
+            &mut scope,
+            &grid,
+            tabs,
+            0,
+            40.0 * adv,
+            17.0 * LINE_H,
+            40,
+            17,
+        );
         let mut sel_rows = std::collections::HashSet::new();
         for cmd in &scope.commands {
             if let repose_canvas::DrawCommand::Rect { rect, .. } = cmd {

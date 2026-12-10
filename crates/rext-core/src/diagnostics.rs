@@ -58,11 +58,7 @@ fn compare_entries(a: &DiagnosticEntry, b: &DiagnosticEntry) -> Ordering {
         .then_with(|| a.range.start.cmp(&b.range.start))
         .then_with(|| b.range.end.cmp(&a.range.end))
         .then_with(|| b.diagnostic.is_primary.cmp(&a.diagnostic.is_primary))
-        .then_with(|| {
-            a.diagnostic
-                .is_disk_based
-                .cmp(&b.diagnostic.is_disk_based)
-        })
+        .then_with(|| a.diagnostic.is_disk_based.cmp(&b.diagnostic.is_disk_based))
         .then_with(|| a.diagnostic.severity.cmp(&b.diagnostic.severity))
         .then_with(|| a.diagnostic.message.cmp(&b.diagnostic.message))
 }
@@ -186,9 +182,7 @@ impl DiagnosticsStore {
                 out.push((*id, e));
             }
         }
-        out.sort_by(|a, b| {
-            compare_entries(a.1, b.1).then_with(|| a.0.0.cmp(&b.0.0))
-        });
+        out.sort_by(|a, b| compare_entries(a.1, b.1).then_with(|| a.0.0.cmp(&b.0.0)));
         out
     }
 }
@@ -199,7 +193,13 @@ mod tests {
 
     fn entry(sr: usize, sc: usize, er: usize, ec: usize, msg: &str) -> DiagnosticEntry {
         DiagnosticEntry::new(
-            Point { row: sr, column: sc }..Point { row: er, column: ec },
+            Point {
+                row: sr,
+                column: sc,
+            }..Point {
+                row: er,
+                column: ec,
+            },
             Diagnostic {
                 message: msg.into(),
                 ..Default::default()
@@ -209,30 +209,21 @@ mod tests {
 
     #[test]
     fn sorts_by_position() {
-        let set = DiagnosticSet::new(vec![
-            entry(5, 0, 5, 3, "b"),
-            entry(1, 0, 1, 3, "a"),
-        ]);
+        let set = DiagnosticSet::new(vec![entry(5, 0, 5, 3, "b"), entry(1, 0, 1, 3, "a")]);
         let msgs: Vec<_> = set.iter().map(|e| e.diagnostic.message.as_str()).collect();
         assert_eq!(msgs, &["a", "b"]);
     }
 
     #[test]
     fn dedups_identical() {
-        let set = DiagnosticSet::new(vec![
-            entry(1, 0, 1, 3, "a"),
-            entry(1, 0, 1, 3, "a"),
-        ]);
+        let set = DiagnosticSet::new(vec![entry(1, 0, 1, 3, "a"), entry(1, 0, 1, 3, "a")]);
         assert_eq!(set.len(), 1);
     }
 
     #[test]
     fn range_query() {
         let buf = Buffer::from_str("hello\nworld\n");
-        let set = DiagnosticSet::new(vec![
-            entry(0, 0, 0, 5, "a"),
-            entry(1, 0, 1, 5, "b"),
-        ]);
+        let set = DiagnosticSet::new(vec![entry(0, 0, 0, 5, "a"), entry(1, 0, 1, 5, "b")]);
         let hits: Vec<_> = set.entries_in_range(&buf, 0..6, false).collect();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].diagnostic.message, "a");

@@ -384,12 +384,14 @@ mod tests {
     fn replacement_literal_and_captures() {
         let q = SearchQuery::text("needle", SearchOptions::default()).unwrap();
         assert_eq!(
-            q.replacement_for("a needle here", 2..8, "THREAD").as_deref(),
+            q.replacement_for("a needle here", 2..8, "THREAD")
+                .as_deref(),
             Some("THREAD")
         );
         let q = SearchQuery::regex(r"fn\s+(\w+)", SearchOptions::default()).unwrap();
         assert_eq!(
-            q.replacement_for("fn main() {", 0..7, "fn ${1}_x").as_deref(),
+            q.replacement_for("fn main() {", 0..7, "fn ${1}_x")
+                .as_deref(),
             Some("fn main_x")
         );
         assert_eq!(
@@ -410,11 +412,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "old content").unwrap();
         let q = SearchQuery::text("new", SearchOptions::default()).unwrap();
         // Disk has "old", open buffer has "new" → hit comes from buffer.
-        let hits = search_project(
-            &dir,
-            &q,
-            &[(dir.join("a.txt"), "new content".into())],
-        );
+        let hits = search_project(&dir, &q, &[(dir.join("a.txt"), "new content".into())]);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].row, 0);
         std::fs::remove_dir_all(&dir).ok();

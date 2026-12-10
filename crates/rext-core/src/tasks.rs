@@ -250,7 +250,12 @@ impl TaskInventory {
         self.templates = templates;
     }
 
-    pub fn schedule(&mut self, template: &TaskTemplate, root: &Path, cx: &TaskContext) -> ResolvedTask {
+    pub fn schedule(
+        &mut self,
+        template: &TaskTemplate,
+        root: &Path,
+        cx: &TaskContext,
+    ) -> ResolvedTask {
         let resolved = template.resolve(root, cx);
         self.last_scheduled.retain(|t| {
             t.resolved_label != resolved.resolved_label || resolved.allow_concurrent_runs
@@ -280,7 +285,11 @@ fn builtin_tasks() -> Vec<TaskTemplate> {
         TaskTemplate {
             label: "Cargo: run current file".into(),
             command: "cargo".into(),
-            args: vec!["run".into(), "--bin".into(), "${fileBasenameNoExtension}".into()],
+            args: vec![
+                "run".into(),
+                "--bin".into(),
+                "${fileBasenameNoExtension}".into(),
+            ],
             ..Default::default()
         },
     ]
@@ -310,8 +319,7 @@ mod tests {
             ..Default::default()
         };
         let mut cx = TaskContext::default();
-        cx.vars
-            .insert(VariableName::WorktreeRoot, "/repo".into());
+        cx.vars.insert(VariableName::WorktreeRoot, "/repo".into());
         let r = t.resolve(Path::new("/repo"), &cx);
         assert_eq!(r.resolved_label, "build /repo");
         assert_eq!(r.command_label, "cargo build");

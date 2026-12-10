@@ -1,9 +1,9 @@
 #![allow(non_snake_case)]
+use crate::chrome::layout;
+use crate::session::SessionRef;
 use repose_core::prelude::*;
 use repose_material::{Icon, material_symbols};
 use repose_ui::*;
-use crate::chrome::layout;
-use crate::session::SessionRef;
 
 material_symbols! {
     close: '\u{E5CD}',
@@ -22,11 +22,15 @@ fn diff_tab_dirty(ws: &rext_core::Workspace, tab: &rext_core::EditorTab) -> bool
             // Any dirty buffer under the root counts (the tab shows all
             // changed files; a dirty buffer is necessarily one of them
             // or becomes one on save).
-            ws.buffers.values().any(|h| h.buffer.dirty() && h.buffer.path().is_some())
+            ws.buffers
+                .values()
+                .any(|h| h.buffer.dirty() && h.buffer.path().is_some())
         }
         EditorTab::Solo(path) => {
             let abs = ws.root.join(path);
-            ws.buffers.values().any(|h| h.buffer.path() == Some(abs.as_path()) && h.buffer.dirty())
+            ws.buffers
+                .values()
+                .any(|h| h.buffer.path() == Some(abs.as_path()) && h.buffer.dirty())
         }
     }
 }
@@ -41,14 +45,25 @@ pub fn TabBar(session: SessionRef) -> View {
             .map(|(i, tab)| {
                 let (title, dirty) = match tab {
                     rext_core::EditorTab::File(id) => (
-                        ws.buffers.get(id).map(|h| h.buffer.title()).unwrap_or_else(|| "untitled".into()),
-                        ws.buffers.get(id).map(|h| h.buffer.dirty()).unwrap_or(false),
+                        ws.buffers
+                            .get(id)
+                            .map(|h| h.buffer.title())
+                            .unwrap_or_else(|| "untitled".into()),
+                        ws.buffers
+                            .get(id)
+                            .map(|h| h.buffer.dirty())
+                            .unwrap_or(false),
                     ),
                     // Zed ProjectDiff::is_dirty: the tab is dirty when any
                     // constituent buffer is dirty.
                     other => (other.title(&ws), diff_tab_dirty(&ws, other)),
                 };
-                (title, dirty, i == ws.active, matches!(tab, rext_core::EditorTab::File(_)))
+                (
+                    title,
+                    dirty,
+                    i == ws.active,
+                    matches!(tab, rext_core::EditorTab::File(_)),
+                )
             })
             .collect()
     };
@@ -75,13 +90,11 @@ pub fn TabBar(session: SessionRef) -> View {
                     s_sel.bump();
                 }))
             .child((
-                Text(title)
-                    .size(Sp(12.5))
-                    .color(if active {
-                        th.on_surface
-                    } else {
-                        th.on_surface_variant
-                    }),
+                Text(title).size(Sp(12.5)).color(if active {
+                    th.on_surface
+                } else {
+                    th.on_surface_variant
+                }),
                 if dirty {
                     Box(Modifier::new()
                         .size(Dp(7.0), Dp(7.0))
@@ -112,26 +125,23 @@ pub fn TabBar(session: SessionRef) -> View {
             .fill_max_width()
             .height(Dp(layout::TAB_H))
             .background(th.surface_container))
-        .child((
-            items,
-            {
-                let s = session.clone();
-                Box(Modifier::new()
-                    .size(Dp(layout::TAB_H), Dp(layout::TAB_H))
-                    .align_items(AlignItems::CENTER)
-                    .justify_content(JustifyContent::CENTER)
-                    .on_click(move || {
-                        use rext_core::Buffer;
-                        s.ws.borrow_mut().open_buffer(Buffer::empty());
-                        s.bump();
-                    }))
-                .child(
-                    Icon(Symbols::add)
-                        .size(Sp(16.0))
-                        .color(th.on_surface_variant),
-                )
-            },
-        )),
+        .child((items, {
+            let s = session.clone();
+            Box(Modifier::new()
+                .size(Dp(layout::TAB_H), Dp(layout::TAB_H))
+                .align_items(AlignItems::CENTER)
+                .justify_content(JustifyContent::CENTER)
+                .on_click(move || {
+                    use rext_core::Buffer;
+                    s.ws.borrow_mut().open_buffer(Buffer::empty());
+                    s.bump();
+                }))
+            .child(
+                Icon(Symbols::add)
+                    .size(Sp(16.0))
+                    .color(th.on_surface_variant),
+            )
+        })),
         Box(Modifier::new()
             .fill_max_width()
             .height(Dp(1.0))

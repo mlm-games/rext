@@ -1,5 +1,8 @@
-use rext_core::{BufferId, BufferSnapshot, Cmd, DiagnosticsStore, DiffStore, IgnoreStack, LspManager, ResolvedTask, SyntaxRegistry, TaskContext, TaskInventory, Workspace, WorktreeWatcher};
 use repose_core::*;
+use rext_core::{
+    BufferId, BufferSnapshot, Cmd, DiagnosticsStore, DiffStore, IgnoreStack, LspManager,
+    ResolvedTask, SyntaxRegistry, TaskContext, TaskInventory, Workspace, WorktreeWatcher,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -101,8 +104,17 @@ pub struct Session {
     pub git_filter: Mutable<String>,
     watcher: RefCell<Option<WorktreeWatcher>>,
     ignore: RefCell<IgnoreStack>,
-    syntax_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, rext_core::Scope)>)>>,
-    bracket_cache: RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, std::ops::Range<usize>, usize)>)>>,
+    syntax_cache:
+        RefCell<HashMap<BufferId, (u64, Vec<(std::ops::Range<usize>, rext_core::Scope)>)>>,
+    bracket_cache: RefCell<
+        HashMap<
+            BufferId,
+            (
+                u64,
+                Vec<(std::ops::Range<usize>, std::ops::Range<usize>, usize)>,
+            ),
+        >,
+    >,
 }
 
 #[derive(Clone, Debug)]
@@ -336,9 +348,7 @@ impl Session {
                     column: 0,
                 });
                 for r in &hit.ranges {
-                    let Some(rep) =
-                        query.replacement_for(&line, r.clone(), &replacement)
-                    else {
+                    let Some(rep) = query.replacement_for(&line, r.clone(), &replacement) else {
                         continue;
                     };
                     edits.push((
@@ -356,7 +366,8 @@ impl Session {
             h.history.begin("replace", caret);
             for (s, e, rep) in &edits {
                 let old = h.buffer.slice_chars(*s, *e);
-                h.history.apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
+                h.history
+                    .apply(&mut h.buffer, Edit::Delete { at: *s, text: old });
                 h.history.apply(
                     &mut h.buffer,
                     Edit::Insert {
@@ -464,10 +475,11 @@ impl Session {
     pub fn clipboard_cut(&self, id: rext_core::BufferId) {
         use rext_core::{Edit, Selection};
         let mut ws = self.ws.borrow_mut();
-        let Some(h) = ws.buffers.get_mut(&id) else { return };
+        let Some(h) = ws.buffers.get_mut(&id) else {
+            return;
+        };
         let ranges = h.selections.ranges(&h.buffer);
-        let non_empty: Vec<(usize, usize)> =
-            ranges.into_iter().filter(|(a, b)| a != b).collect();
+        let non_empty: Vec<(usize, usize)> = ranges.into_iter().filter(|(a, b)| a != b).collect();
         if non_empty.is_empty() {
             return;
         }
@@ -485,7 +497,8 @@ impl Session {
         let min_start = sorted.iter().map(|(a, _)| *a).min().unwrap_or(0);
         for (a, b) in sorted {
             let t = h.buffer.slice_chars(a, b);
-            h.history.apply(&mut h.buffer, Edit::Delete { at: a, text: t });
+            h.history
+                .apply(&mut h.buffer, Edit::Delete { at: a, text: t });
         }
         let np = h.buffer.point_of(min_start);
         h.selections
@@ -508,12 +521,15 @@ impl Session {
         if text.is_empty() {
             return;
         }
-        self.ws.borrow_mut().exec_on_buffer(id, Cmd::Insert(text), false);
+        self.ws
+            .borrow_mut()
+            .exec_on_buffer(id, Cmd::Insert(text), false);
         self.lsp_change(id);
         self.bump();
     }
 
-    fn clipboard_cmd(&self, cmd: Cmd) -> bool {        use rext_core::{Edit, Selection};
+    fn clipboard_cmd(&self, cmd: Cmd) -> bool {
+        use rext_core::{Edit, Selection};
         let mut ws = self.ws.borrow_mut();
         let Some(h) = ws.active_mut() else {
             return false;
@@ -562,7 +578,8 @@ impl Session {
                 let min_start = sorted.iter().map(|(a, _)| *a).min().unwrap_or(0);
                 for (a, b) in sorted {
                     let t = h.buffer.slice_chars(a, b);
-                    h.history.apply(&mut h.buffer, Edit::Delete { at: a, text: t });
+                    h.history
+                        .apply(&mut h.buffer, Edit::Delete { at: a, text: t });
                 }
                 let np = h.buffer.point_of(min_start);
                 h.selections
@@ -704,13 +721,19 @@ impl Session {
                 .filter_map(|(id, h)| {
                     let p = h.buffer.path()?;
                     let lang = self.lang_of(p)?;
-                    if lsp.is_open(p) { None } else { Some((*id, lang)) }
+                    if lsp.is_open(p) {
+                        None
+                    } else {
+                        Some((*id, lang))
+                    }
                 })
                 .collect()
         };
         for (id, lang) in unopened {
             let ws = self.ws.borrow();
-            let Some(h) = ws.buffers.get(&id) else { continue };
+            let Some(h) = ws.buffers.get(&id) else {
+                continue;
+            };
             let _ = self.lsp.borrow_mut().did_open(id, &h.buffer, lang, &root);
         }
         let lookup: std::collections::HashMap<BufferId, BufferSnapshot> = {
@@ -720,11 +743,16 @@ impl Session {
                 .filter_map(|(id, h)| {
                     let p = h.buffer.path()?;
                     let lang = self.lang_of(p)?;
-                    Some((*id, BufferSnapshot::of(*id, &h.buffer, &self.server_name_for(lang))))
+                    Some((
+                        *id,
+                        BufferSnapshot::of(*id, &h.buffer, &self.server_name_for(lang)),
+                    ))
                 })
                 .collect()
         };
-        self.lsp.borrow().apply_pending(&mut self.diagnostics.borrow_mut(), &lookup);
+        self.lsp
+            .borrow()
+            .apply_pending(&mut self.diagnostics.borrow_mut(), &lookup);
     }
 
     pub fn add_cursor(&self, point: rext_core::Point) {
@@ -837,7 +865,11 @@ impl Session {
     /// Flush an open buffer to disk (hunk/stage ops compute from disk).
     fn save_open_buffer(&self, abs: &Path) {
         let mut ws = self.ws.borrow_mut();
-        if let Some((_, h)) = ws.buffers.iter_mut().find(|(_, h)| h.buffer.path() == Some(abs)) {
+        if let Some((_, h)) = ws
+            .buffers
+            .iter_mut()
+            .find(|(_, h)| h.buffer.path() == Some(abs))
+        {
             h.buffer.save().ok();
         }
     }
@@ -864,7 +896,9 @@ impl Session {
         if stage {
             self.git_op("stage", |r| rext_core::git::stage_paths(r, &[rel.clone()]));
         } else {
-            self.git_op("unstage", |r| rext_core::git::unstage_paths(r, &[rel.clone()]));
+            self.git_op("unstage", |r| {
+                rext_core::git::unstage_paths(r, &[rel.clone()])
+            });
         }
     }
 
@@ -899,9 +933,13 @@ impl Session {
             .find(|e| e.path == rel)
             .is_some_and(|e| e.status.is_untracked());
         if is_untracked {
-            self.git_op("trash", |r| rext_core::git::trash_untracked(r, &[rel.clone()]));
+            self.git_op("trash", |r| {
+                rext_core::git::trash_untracked(r, &[rel.clone()])
+            });
         } else {
-            self.git_op("discard", |r| rext_core::git::discard_tracked(r, &[rel.clone()]));
+            self.git_op("discard", |r| {
+                rext_core::git::discard_tracked(r, &[rel.clone()])
+            });
         }
     }
 
@@ -951,19 +989,29 @@ impl Session {
                 let n_lines = hh.buffer.len_lines();
                 let n_chars = hh.buffer.len_chars();
                 let s_row = h.buffer_rows.start.min(n_lines.saturating_sub(1));
-                let s = hh.buffer.offset_of(rext_core::Point { row: s_row, column: 0 });
+                let s = hh.buffer.offset_of(rext_core::Point {
+                    row: s_row,
+                    column: 0,
+                });
                 let e_row = h.buffer_rows.end.min(n_lines);
                 let e = if e_row >= n_lines {
                     n_chars
                 } else {
-                    hh.buffer.offset_of(rext_core::Point { row: e_row, column: 0 })
+                    hh.buffer.offset_of(rext_core::Point {
+                        row: e_row,
+                        column: 0,
+                    })
                 };
                 let rep = base_lines
                     .get(h.base_rows.clone())
                     .map(|s| s.join("\n"))
                     .unwrap_or_default();
                 let rep = if h.buffer_rows.is_empty() {
-                    if rep.is_empty() { String::new() } else { rep + "\n" }
+                    if rep.is_empty() {
+                        String::new()
+                    } else {
+                        rep + "\n"
+                    }
                 } else if e == n_chars {
                     rep
                 } else {
@@ -972,9 +1020,15 @@ impl Session {
                 let caret = hh.head();
                 hh.history.begin("discard hunk", caret);
                 let old = hh.buffer.slice_chars(s, e.min(n_chars));
-                hh.history.apply(&mut hh.buffer, Edit::Delete { at: s, text: old });
                 hh.history
-                    .apply(&mut hh.buffer, Edit::Insert { at: s, text: rep.clone() });
+                    .apply(&mut hh.buffer, Edit::Delete { at: s, text: old });
+                hh.history.apply(
+                    &mut hh.buffer,
+                    Edit::Insert {
+                        at: s,
+                        text: rep.clone(),
+                    },
+                );
                 hh.history.commit(caret);
                 hh.buffer.save().ok()
             };
@@ -988,9 +1042,16 @@ impl Session {
         // Not open: splice lines on disk.
         let work = view.work_lines;
         let mut out = work[..h.buffer_rows.start.min(work.len())].to_vec();
-        out.extend_from_slice(&base_lines[h.base_rows.start.min(base_lines.len())..h.base_rows.end.min(base_lines.len())]);
+        out.extend_from_slice(
+            &base_lines
+                [h.base_rows.start.min(base_lines.len())..h.base_rows.end.min(base_lines.len())],
+        );
         out.extend_from_slice(&work[h.buffer_rows.end.min(work.len())..]);
-        let text = if out.is_empty() { String::new() } else { out.join("\n") + "\n" };
+        let text = if out.is_empty() {
+            String::new()
+        } else {
+            out.join("\n") + "\n"
+        };
         if std::fs::write(&abs, text).is_ok() {
             self.ws.borrow_mut().status = "git discard hunk".into();
             self.refresh_git();
@@ -1026,12 +1087,22 @@ impl Session {
         let (caret_row, hunk) = if split {
             let pairs = split_diff::pair_split(&files, &flat);
             let row = split_diff::caret_pair_row(self, &files, &pairs).unwrap_or_else(|| {
-                pairs.iter().position(|r| matches!(r, split_diff::SplitRow::Change { .. })).unwrap_or(0)
+                pairs
+                    .iter()
+                    .position(|r| matches!(r, split_diff::SplitRow::Change { .. }))
+                    .unwrap_or(0)
             });
             (row, split_diff::hunk_at_pair(&files, &pairs, row))
         } else {
             let row = split_diff::caret_flat_row(self, &files, &flat).unwrap_or_else(|| {
-                flat.iter().position(|r| matches!(r, split_diff::FlatRow::Del { .. } | split_diff::FlatRow::Add { .. })).unwrap_or(0)
+                flat.iter()
+                    .position(|r| {
+                        matches!(
+                            r,
+                            split_diff::FlatRow::Del { .. } | split_diff::FlatRow::Add { .. }
+                        )
+                    })
+                    .unwrap_or(0)
             });
             (row, split_diff::hunk_at(&files, &flat, row))
         };
@@ -1096,7 +1167,9 @@ impl Session {
     pub fn git_stash_push(&self, kind: rext_core::git::StashKind) {
         let msg = self.git_stash_msg.get().trim().to_string();
         let msg = if msg.is_empty() { None } else { Some(msg) };
-        self.git_op("stash", |r| rext_core::git::stash_push(r, kind, msg.as_deref()));
+        self.git_op("stash", |r| {
+            rext_core::git::stash_push(r, kind, msg.as_deref())
+        });
         self.git_stash_msg.set(String::new());
     }
 
@@ -1141,7 +1214,9 @@ impl Session {
 
     pub fn open_split_diff(&self) {
         self.refresh_diffs();
-        self.ws.borrow_mut().open_virtual(rext_core::EditorTab::Uncommitted);
+        self.ws
+            .borrow_mut()
+            .open_virtual(rext_core::EditorTab::Uncommitted);
         self.bump();
     }
 
@@ -1162,12 +1237,20 @@ impl Session {
         use super::panels::split_diff::tab_key_for;
         let tab = self.ws.borrow().active_tab().cloned()?;
         let (target, only) = match tab {
-            rext_core::EditorTab::Uncommitted => (super::panels::split_diff::DiffTarget::Uncommitted, None),
+            rext_core::EditorTab::Uncommitted => {
+                (super::panels::split_diff::DiffTarget::Uncommitted, None)
+            }
             rext_core::EditorTab::Staged => (super::panels::split_diff::DiffTarget::Staged, None),
-            rext_core::EditorTab::Unstaged => (super::panels::split_diff::DiffTarget::Unstaged, None),
+            rext_core::EditorTab::Unstaged => {
+                (super::panels::split_diff::DiffTarget::Unstaged, None)
+            }
             rext_core::EditorTab::Solo(p) => (super::panels::split_diff::DiffTarget::Solo, Some(p)),
-            rext_core::EditorTab::Commit { sha, file } => (super::panels::split_diff::DiffTarget::Commit(sha), file),
-            rext_core::EditorTab::Stash { index, file } => (super::panels::split_diff::DiffTarget::Stash(index), file),
+            rext_core::EditorTab::Commit { sha, file } => {
+                (super::panels::split_diff::DiffTarget::Commit(sha), file)
+            }
+            rext_core::EditorTab::Stash { index, file } => {
+                (super::panels::split_diff::DiffTarget::Stash(index), file)
+            }
             _ => return None,
         };
         Some(tab_key_for(&target, only.as_ref()))
@@ -1228,8 +1311,12 @@ impl Session {
             rext_core::EditorTab::Staged => (DiffTarget::Staged, None),
             rext_core::EditorTab::Unstaged => (DiffTarget::Unstaged, None),
             rext_core::EditorTab::Solo(p) => (DiffTarget::Solo, Some(p.clone())),
-            rext_core::EditorTab::Commit { sha, file } => (DiffTarget::Commit(sha.clone()), file.clone()),
-            rext_core::EditorTab::Stash { index, file } => (DiffTarget::Stash(*index), file.clone()),
+            rext_core::EditorTab::Commit { sha, file } => {
+                (DiffTarget::Commit(sha.clone()), file.clone())
+            }
+            rext_core::EditorTab::Stash { index, file } => {
+                (DiffTarget::Stash(*index), file.clone())
+            }
             _ => return,
         };
         let files = collect(self, &target, only.as_ref());
@@ -1253,9 +1340,10 @@ impl Session {
         };
         let tab_key = format!("search:{query}");
         let collapsed: std::rc::Rc<std::cell::RefCell<HashSet<std::path::PathBuf>>> =
-            repose_core::prelude::remember_with_key(format!("rext:search_collapsed:{tab_key}"), || {
-                std::cell::RefCell::new(HashSet::new())
-            });
+            repose_core::prelude::remember_with_key(
+                format!("rext:search_collapsed:{tab_key}"),
+                || std::cell::RefCell::new(HashSet::new()),
+            );
         let hits = self.run_search();
         super::panels::search_view::toggle_all_files(self, &hits, &collapsed);
     }
@@ -1271,7 +1359,10 @@ impl Session {
 
     /// Focused diff file (Zed move_to_entry): the file the caret is in.
     pub fn diff_focus_file(&self) -> Option<std::path::PathBuf> {
-        self.diff_caret_state.borrow().as_ref().map(|(p, _, _)| p.clone())
+        self.diff_caret_state
+            .borrow()
+            .as_ref()
+            .map(|(p, _, _)| p.clone())
     }
 
     /// Zed History tab log refresh.
@@ -1382,7 +1473,8 @@ pub fn list_dir(dir: &Path, depth: usize) -> Vec<TreeEntry> {
     list_dir_filtered(dir, depth, &rext_core::stack_for_root(dir))
 }
 
-fn list_dir_filtered(dir: &Path, depth: usize, stack: &IgnoreStack) -> Vec<TreeEntry> {    let Ok(rd) = std::fs::read_dir(dir) else {
+fn list_dir_filtered(dir: &Path, depth: usize, stack: &IgnoreStack) -> Vec<TreeEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
         return vec![];
     };
     let mut v: Vec<_> = rd
@@ -1591,8 +1683,17 @@ impl Session {
     pub fn work_text_of(&self, rel: &Path) -> Option<String> {
         let ws = self.ws.borrow();
         let abs = ws.root.join(rel);
-        if let Some(h) = ws.buffers.values().find(|h| h.buffer.path() == Some(abs.as_path())) {
-            return Some((0..h.buffer.len_lines()).map(|r| h.buffer.line(r)).collect::<Vec<_>>().join("\n"));
+        if let Some(h) = ws
+            .buffers
+            .values()
+            .find(|h| h.buffer.path() == Some(abs.as_path()))
+        {
+            return Some(
+                (0..h.buffer.len_lines())
+                    .map(|r| h.buffer.line(r))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
         }
         std::fs::read_to_string(&abs).ok()
     }
@@ -1601,45 +1702,38 @@ impl Session {
         use rext_core::VariableName;
         let ws = self.ws.borrow();
         let mut cx = TaskContext::default();
-        cx.vars.insert(
-            VariableName::WorktreeRoot,
-            ws.root.display().to_string(),
-        );
+        cx.vars
+            .insert(VariableName::WorktreeRoot, ws.root.display().to_string());
         if let Some(h) = ws.active() {
             if let Some(p) = h.buffer.path() {
                 cx.vars.insert(VariableName::File, p.display().to_string());
                 if let Ok(rel) = p.strip_prefix(&ws.root) {
-                    cx.vars.insert(
-                        VariableName::RelativeFile,
-                        rel.display().to_string(),
-                    );
+                    cx.vars
+                        .insert(VariableName::RelativeFile, rel.display().to_string());
                     if let Some(parent) = rel.parent() {
-                        cx.vars.insert(
-                            VariableName::RelativeDir,
-                            parent.display().to_string(),
-                        );
+                        cx.vars
+                            .insert(VariableName::RelativeDir, parent.display().to_string());
                     }
                 }
                 if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                     cx.vars.insert(VariableName::Filename, name.to_string());
                     cx.vars.insert(
                         VariableName::Stem,
-                        name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name).to_string(),
+                        name.rsplit_once('.')
+                            .map(|(s, _)| s)
+                            .unwrap_or(name)
+                            .to_string(),
                     );
                 }
                 if let Some(dir) = p.parent() {
-                    cx.vars.insert(
-                        VariableName::Dirname,
-                        dir.display().to_string(),
-                    );
+                    cx.vars
+                        .insert(VariableName::Dirname, dir.display().to_string());
                 }
             }
             let (a, b) = h.selections.primary().range_offsets(&h.buffer);
             if a != b {
-                cx.vars.insert(
-                    VariableName::SelectedText,
-                    h.buffer.slice_chars(a, b),
-                );
+                cx.vars
+                    .insert(VariableName::SelectedText, h.buffer.slice_chars(a, b));
             }
         }
         cx
@@ -1652,8 +1746,7 @@ impl Session {
             Some(t) => t,
             None => return,
         };
-        let resolved: ResolvedTask =
-            self.tasks.borrow_mut().schedule(&template, &root, &cx);
+        let resolved: ResolvedTask = self.tasks.borrow_mut().schedule(&template, &root, &cx);
         self.pending_spawns.borrow_mut().push(resolved);
         self.bump();
     }

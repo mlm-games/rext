@@ -5,10 +5,10 @@ use repose_core::prelude::*;
 use repose_docking::*;
 use repose_ui::*;
 
+use crate::chrome::layout;
 use crate::palette::CommandPalette;
 use crate::panels;
 use crate::session::SessionRef;
-use crate::chrome::layout;
 
 pub const PANEL_FILES: PanelId = 1;
 pub const PANEL_EDITOR: PanelId = 2;
@@ -64,10 +64,8 @@ pub fn EditorShell(session: SessionRef) -> View {
     let git_target = session.git_focus_requested.with(|v| v.clone());
     if let Some(git) = git_target {
         session.git_focus_requested.set(None);
-        dock.borrow_mut().set_active(
-            2,
-            if git { PANEL_GIT } else { PANEL_FILES },
-        );
+        dock.borrow_mut()
+            .set_active(2, if git { PANEL_GIT } else { PANEL_FILES });
     }
 
     let s_files = session.clone();

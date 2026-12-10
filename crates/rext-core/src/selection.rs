@@ -47,19 +47,11 @@ impl Selection {
     }
 
     pub fn head(&self) -> Point {
-        if self.reversed {
-            self.start
-        } else {
-            self.end
-        }
+        if self.reversed { self.start } else { self.end }
     }
 
     pub fn tail(&self) -> Point {
-        if self.reversed {
-            self.end
-        } else {
-            self.start
-        }
+        if self.reversed { self.end } else { self.start }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -155,9 +147,9 @@ impl Selections {
         if self.pending.is_none() && self.disjoint.is_empty() {
             self.disjoint.push(Selection::default());
         }
-        self.pending.as_mut().unwrap_or_else(|| {
-            self.disjoint.last_mut().expect("non-empty after fill")
-        })
+        self.pending
+            .as_mut()
+            .unwrap_or_else(|| self.disjoint.last_mut().expect("non-empty after fill"))
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Selection> {
@@ -267,15 +259,10 @@ impl Selections {
     }
 
     pub fn ranges(&self, buf: &Buffer) -> Vec<(usize, usize)> {
-        self.all()
-            .iter()
-            .map(|s| s.range_offsets(buf))
-            .collect()
+        self.all().iter().map(|s| s.range_offsets(buf)).collect()
     }
 
     pub fn is_empty_single(&self) -> bool {
-        self.disjoint.len() == 1
-            && self.pending.is_none()
-            && self.disjoint[0].is_empty()
+        self.disjoint.len() == 1 && self.pending.is_none() && self.disjoint[0].is_empty()
     }
 }

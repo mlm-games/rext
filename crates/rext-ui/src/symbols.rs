@@ -1,6 +1,8 @@
 #![allow(non_snake_case)]
 
-use repose_core::{AlignItems, AlignSelf, Dp, JustifyContent, Modifier, UnitExt, View, remember_with_key, theme};
+use repose_core::{
+    AlignItems, AlignSelf, Dp, JustifyContent, Modifier, UnitExt, View, remember_with_key, theme,
+};
 use repose_material::material3::{
     IconButton, IconButtonConfig, TooltipBox, TooltipConfig, TooltipState,
 };
@@ -135,7 +137,11 @@ pub fn ToolAction(
     )
 }
 
-pub fn StatusChip(label: impl Into<String>, bg: repose_core::Color, fg: repose_core::Color) -> View {
+pub fn StatusChip(
+    label: impl Into<String>,
+    bg: repose_core::Color,
+    fg: repose_core::Color,
+) -> View {
     Text(label.into())
         .size(theme().typography.label_small)
         .color(fg)
@@ -163,7 +169,13 @@ pub fn tip_box_mod(
     content: View,
 ) -> View {
     let state = remember_with_key(key, TooltipState::new);
-    TooltipBox(text, state.clone(), modifier, content, TooltipConfig::default())
+    TooltipBox(
+        text,
+        state.clone(),
+        modifier,
+        content,
+        TooltipConfig::default(),
+    )
 }
 
 pub fn labeled_toggle(

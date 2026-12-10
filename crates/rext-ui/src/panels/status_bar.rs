@@ -1,7 +1,7 @@
 #![allow(non_snake_case)]
+use crate::session::SessionRef;
 use repose_core::prelude::*;
 use repose_ui::*;
-use crate::session::SessionRef;
 
 pub fn StatusBar(session: SessionRef, height: f32) -> View {
     let th = theme();
@@ -25,7 +25,8 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
         .iter()
         .map(|e| e.staged_add + e.unstaged_add + e.staged_del + e.unstaged_del)
         .sum::<usize>();
-    let (title, dirty, msg, pos, lines, sel_len, can_undo, can_redo) = {        let ws = session.ws.borrow();
+    let (title, dirty, msg, pos, lines, sel_len, can_undo, can_redo) = {
+        let ws = session.ws.borrow();
         let h = ws.active();
         (
             h.map(|x| x.buffer.title()).unwrap_or_default(),
@@ -69,11 +70,7 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
                     .padding(Dp(4.0))
                     .clip_rounded(Dp(4.0))
                     .on_click(move || s.open_keymap_file()))
-                .child(
-                    Text(format!("⚠ {notice}"))
-                        .size(Sp(11.0))
-                        .color(th.primary),
-                )
+                .child(Text(format!("⚠ {notice}")).size(Sp(11.0)).color(th.primary))
             }
         },
         Spacer(),
@@ -103,12 +100,14 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
             } else {
                 th.surface_container
             }),
-        Text(if *session.lsp_enabled.get() {
-            "UTF-8 · LSP"
-        } else {
-            "UTF-8"
-        }
-        .to_string())
+        Text(
+            if *session.lsp_enabled.get() {
+                "UTF-8 · LSP"
+            } else {
+                "UTF-8"
+            }
+            .to_string(),
+        )
         .size(Sp(11.0))
         .color(if *session.lsp_enabled.get() {
             th.primary
@@ -135,15 +134,11 @@ pub fn StatusBar(session: SessionRef, height: f32) -> View {
                         s.git_panel_shown.set(true);
                         s.focus_git_panel(true);
                     }))
-                .child(
-                    Text(label)
-                        .size(Sp(11.0))
-                        .color(if git_dirty > 0 {
-                            th.primary
-                        } else {
-                            th.on_surface_variant
-                        }),
-                )
+                .child(Text(label).size(Sp(11.0)).color(if git_dirty > 0 {
+                    th.primary
+                } else {
+                    th.on_surface_variant
+                }))
             }
         },
     ])

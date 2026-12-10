@@ -17,8 +17,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use rext_core::Cmd;
 use repose_core::input::{Key, KeyEvent, KeyEventType};
+use rext_core::Cmd;
 
 use crate::session::SessionRef;
 
@@ -208,9 +208,7 @@ impl Keystroke {
             "right" => KeyName::Right,
             "up" => KeyName::Up,
             "down" => KeyName::Down,
-            name if name.len() == 1 => {
-                KeyName::Char(name.chars().next().unwrap_or('?'))
-            }
+            name if name.len() == 1 => KeyName::Char(name.chars().next().unwrap_or('?')),
             name if name.starts_with('f') => match name[1..].parse::<u8>() {
                 Ok(n) if (1..=24).contains(&n) => KeyName::F(n),
                 _ => return Err(format!("unknown key {key_parts:?} in {token:?}")),
@@ -250,27 +248,25 @@ impl Keystroke {
                 if stroke.mods.meta {
                     parts.push("Super".to_string());
                 }
-                parts.push(
-                    match stroke.key {
-                        KeyName::Char(c) => c.to_uppercase().to_string(),
-                        KeyName::Space => "Space".into(),
-                        KeyName::Enter => "Enter".into(),
-                        KeyName::Tab => "Tab".into(),
-                        KeyName::Backspace => "Backspace".into(),
-                        KeyName::Delete => "Delete".into(),
-                        KeyName::Insert => "Insert".into(),
-                        KeyName::Escape => "Esc".into(),
-                        KeyName::Home => "Home".into(),
-                        KeyName::End => "End".into(),
-                        KeyName::PageUp => "PageUp".into(),
-                        KeyName::PageDown => "PageDown".into(),
-                        KeyName::Left => "Left".into(),
-                        KeyName::Right => "Right".into(),
-                        KeyName::Up => "Up".into(),
-                        KeyName::Down => "Down".into(),
-                        KeyName::F(n) => format!("F{n}"),
-                    },
-                );
+                parts.push(match stroke.key {
+                    KeyName::Char(c) => c.to_uppercase().to_string(),
+                    KeyName::Space => "Space".into(),
+                    KeyName::Enter => "Enter".into(),
+                    KeyName::Tab => "Tab".into(),
+                    KeyName::Backspace => "Backspace".into(),
+                    KeyName::Delete => "Delete".into(),
+                    KeyName::Insert => "Insert".into(),
+                    KeyName::Escape => "Esc".into(),
+                    KeyName::Home => "Home".into(),
+                    KeyName::End => "End".into(),
+                    KeyName::PageUp => "PageUp".into(),
+                    KeyName::PageDown => "PageDown".into(),
+                    KeyName::Left => "Left".into(),
+                    KeyName::Right => "Right".into(),
+                    KeyName::Up => "Up".into(),
+                    KeyName::Down => "Down".into(),
+                    KeyName::F(n) => format!("F{n}"),
+                });
                 parts.join("+")
             })
             .collect::<Vec<_>>()
@@ -337,13 +333,7 @@ impl Predicate {
         source = rest;
         loop {
             let mut advanced = false;
-            for (op, prec) in [
-                (">", 1u32),
-                ("||", 2),
-                ("&&", 3),
-                ("==", 4),
-                ("!=", 4),
-            ] {
+            for (op, prec) in [(">", 1u32), ("||", 2), ("&&", 3), ("==", 4), ("!=", 4)] {
                 if source.starts_with(op) && prec >= min_prec {
                     source = skip_ws(&source[op.len()..]);
                     let (right, rest) = Self::parse_expr(source, prec + 1)?;
@@ -352,15 +342,11 @@ impl Predicate {
                         "||" => Self::Or(Box::new(predicate), Box::new(right)),
                         "&&" => Self::And(Box::new(predicate), Box::new(right)),
                         "==" => match (predicate, right) {
-                            (Self::Ident(left), Self::Ident(right)) => {
-                                Self::Equal(left, right)
-                            }
+                            (Self::Ident(left), Self::Ident(right)) => Self::Equal(left, right),
                             _ => return Err("operands of == must be identifiers".into()),
                         },
                         _ => match (predicate, right) {
-                            (Self::Ident(left), Self::Ident(right)) => {
-                                Self::NotEqual(left, right)
-                            }
+                            (Self::Ident(left), Self::Ident(right)) => Self::NotEqual(left, right),
                             _ => return Err("operands of != must be identifiers".into()),
                         },
                     };
@@ -383,9 +369,7 @@ impl Predicate {
             '(' => {
                 let source = skip_ws(&source[1..]);
                 let (predicate, rest) = Self::parse_expr(source, 0)?;
-                let rest = rest
-                    .strip_prefix(')')
-                    .ok_or("expected a ')' in context")?;
+                let rest = rest.strip_prefix(')').ok_or("expected a ')' in context")?;
                 Ok((predicate, skip_ws(rest)))
             }
             '!' => {
@@ -411,9 +395,7 @@ impl Predicate {
         match self {
             Self::Ident(name) => context.contains(name),
             Self::Equal(left, right) => context.get(left).is_some_and(|v| v == right),
-            Self::NotEqual(left, right) => {
-                context.get(left).is_none_or(|v| v != right)
-            }
+            Self::NotEqual(left, right) => context.get(left).is_none_or(|v| v != right),
             Self::Not(pred) => {
                 for i in 0..all.len() {
                     if pred.eval_inner(&all[..=i], all) {
@@ -521,7 +503,11 @@ fn parse_action(name: &str, page_rows: usize) -> Option<(Cmd, Option<AppAction>,
 /// (context, keystrokes, action): the old hardcoded `translate`, verbatim.
 const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("Workspace", "ctrl-p", "workspace::TogglePalette"),
-    ("Workspace", "ctrl-shift-f", "workspace::ToggleProjectSearch"),
+    (
+        "Workspace",
+        "ctrl-shift-f",
+        "workspace::ToggleProjectSearch",
+    ),
     ("Workspace", "ctrl-f", "workspace::ToggleFind"),
     ("Workspace", "ctrl-shift-g", "workspace::ToggleGitPanel"),
     ("Workspace", "escape", "workspace::ClosePalette"),
@@ -557,7 +543,11 @@ const DEFAULT_BINDINGS: &[(&str, &str, &str)] = &[
     ("Diff", "f8", "diff::GoToHunk"),
     ("Diff", "shift-f8", "diff::GoToPrevHunk"),
     ("Diff", "shift-enter", "diff::ExpandGap"),
-    ("Diff", "ctrl-shift-enter", "project_search::ToggleAllSearchResults"),
+    (
+        "Diff",
+        "ctrl-shift-enter",
+        "project_search::ToggleAllSearchResults",
+    ),
     ("Diff", "ctrl-{", "editor::ToggleFold"),
     ("Diff", "alt-enter", "buffer_search::SelectAllMatches"),
     ("Diff", "alt-y", "git::StageHunk"),
@@ -680,11 +670,7 @@ impl Keymap {
     /// Zed `bindings_for_input` precedence: deeper context first, then
     /// later-added; `null` suppresses equal/weaker sources, `unbind`
     /// suppresses one action.
-    fn best_match(
-        &self,
-        input: &[Keystroke],
-        stack: &[KeyContext],
-    ) -> Option<&Binding> {
+    fn best_match(&self, input: &[Keystroke], stack: &[KeyContext]) -> Option<&Binding> {
         let mut matched: Vec<(usize, usize, &Binding)> = Vec::new();
         let mut unbinds: Vec<(usize, u8, &str)> = Vec::new();
         for (index, binding) in self.bindings.iter().enumerate() {
@@ -704,9 +690,8 @@ impl Keymap {
         for (depth, _, binding) in matched {
             match &binding.target {
                 BoundTarget::NoAction => {
-                    no_action_source = Some(
-                        no_action_source.map_or(binding.source, |s| s.min(binding.source)),
-                    );
+                    no_action_source =
+                        Some(no_action_source.map_or(binding.source, |s| s.min(binding.source)));
                 }
                 BoundTarget::Named(action) => {
                     if no_action_source.is_some_and(|s| binding.source >= s) {
@@ -951,7 +936,10 @@ pub fn parse_user_keymap(text: &str) -> (Vec<UserSection>, Vec<String>) {
         Err(err) => return (Vec::new(), vec![format!("keymap.json: {err}")]),
     };
     let Some(sections) = value.as_array() else {
-        return (Vec::new(), vec!["keymap.json: top level must be an array".into()]);
+        return (
+            Vec::new(),
+            vec!["keymap.json: top level must be an array".into()],
+        );
     };
     let mut out = Vec::new();
     for (si, section) in sections.iter().enumerate() {
@@ -1060,7 +1048,11 @@ mod tests {
                 ctrl,
                 alt,
                 meta: false,
-                command: if cfg!(target_os = "macos") { false } else { ctrl },
+                command: if cfg!(target_os = "macos") {
+                    false
+                } else {
+                    ctrl
+                },
             },
             is_repeat: false,
             event_type: KeyEventType::Down,
@@ -1270,15 +1262,14 @@ mod tests {
     fn ctrl_h_toggles_replace() {
         let mut keymap = Keymap::with_defaults();
         let editor = ["Workspace", "Editor"];
-        let outcome = keymap.translate_event(
-            &event(Key::Character('h'), true, false, false),
-            &editor,
-            24,
-        );
+        let outcome =
+            keymap.translate_event(&event(Key::Character('h'), true, false, false), &editor, 24);
         assert!(matches!(
             outcome,
-            TranslateOutcome::Action(Action { app: Some(AppAction::ToggleReplace), .. })
+            TranslateOutcome::Action(Action {
+                app: Some(AppAction::ToggleReplace),
+                ..
+            })
         ));
     }
-
 }
