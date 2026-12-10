@@ -642,6 +642,45 @@ fn term_canvas(tabs: Rc<RefCell<Vec<TermTab>>>, ai: usize, _text: Color) -> View
                         12 => format!("\x1b[24;{mc}~").into_bytes(),
                         _ => return false,
                     },
+                    Key::Numpad(c) => {
+                        if m.alt {
+                            let mut v = vec![0x1b];
+                            v.extend_from_slice(c.to_string().as_bytes());
+                            v
+                        } else {
+                            c.to_string().into_bytes()
+                        }
+                    }
+                    Key::NumpadEnter => {
+                        if m.alt {
+                            b"\x1b\r".to_vec()
+                        } else {
+                            b"\r".to_vec()
+                        }
+                    }
+                    Key::ShiftLeft
+                    | Key::ShiftRight
+                    | Key::ControlLeft
+                    | Key::ControlRight
+                    | Key::AltLeft
+                    | Key::AltRight
+                    | Key::MetaLeft
+                    | Key::MetaRight
+                    | Key::CapsLock
+                    | Key::NumLock
+                    | Key::ScrollLock
+                    | Key::Pause
+                    | Key::PrintScreen
+                    | Key::ContextMenu
+                    | Key::MediaPlay
+                    | Key::MediaPause
+                    | Key::MediaPlayPause
+                    | Key::MediaStop
+                    | Key::MediaNext
+                    | Key::MediaPrevious
+                    | Key::VolumeUp
+                    | Key::VolumeDown
+                    | Key::VolumeMute => Vec::new(),
                     Key::Unknown => return false,
                 };
                 let tabs = tabs_input.clone();

@@ -153,7 +153,32 @@ impl Keystroke {
             Key::ArrowUp => KeyName::Up,
             Key::ArrowDown => KeyName::Down,
             Key::F(n) => KeyName::F(n),
-            Key::Unknown => return None,
+            Key::Numpad(c) => KeyName::Char(c),
+            Key::NumpadEnter => KeyName::Enter,
+            Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::MetaLeft
+            | Key::MetaRight
+            | Key::CapsLock
+            | Key::NumLock
+            | Key::ScrollLock
+            | Key::Pause
+            | Key::PrintScreen
+            | Key::ContextMenu
+            | Key::MediaPlay
+            | Key::MediaPause
+            | Key::MediaPlayPause
+            | Key::MediaStop
+            | Key::MediaNext
+            | Key::MediaPrevious
+            | Key::VolumeUp
+            | Key::VolumeDown
+            | Key::VolumeMute
+            | Key::Unknown => return None,
         };
         Some(Keystroke { mods, key })
     }
